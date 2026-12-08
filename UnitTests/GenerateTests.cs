@@ -699,20 +699,20 @@ public sealed class GenerateTests
     string originalJson = """
         {
           "values": [
-            "one",
-            "two",
-            "three",
-            "four"
+            "one with a long unique value",
+            "two with a long unique value",
+            "three with a long unique value",
+            "four with a long unique value"
           ]
         }
         """;
     string modifiedJson = """
         {
           "values": [
-            "three",
-            "four",
-            "one",
-            "two"
+            "three with a long unique value",
+            "four with a long unique value",
+            "one with a long unique value",
+            "two with a long unique value"
           ]
         }
         """;
@@ -737,7 +737,7 @@ public sealed class GenerateTests
         ]
         """;
 
-    string resultPatch = JsonMorph.GeneratePatch(originalJson, modifiedJson);
+    string resultPatch = JsonMorph.GeneratePatch(originalJson, modifiedJson, writeIndented: false);
 
     AssertJsonEquivalent(expectedPatch, resultPatch);
 
@@ -951,7 +951,7 @@ public sealed class GenerateTests
   }
 
   [TestMethod]
-  public void GeneratePatchLargeArrayReorderFallsBackToElementReplacements()
+  public void GeneratePatchLargeArrayReorderCanReplaceEntireArray()
   {
     const int length = 260;
     int[] originalValues = Enumerable.Range(0, length).ToArray();
@@ -966,16 +966,10 @@ public sealed class GenerateTests
     Assert.IsNotNull(patchNode, "Generated patch should parse to JSON.");
     JsonArray operations = patchNode.AsArray();
 
-    Assert.AreEqual(length, operations.Count, "Expected a replacement per array element when exceeding reorder threshold.");
-
-    foreach (JsonNode? operationNode in operations)
-    {
-      Assert.IsNotNull(operationNode);
-      JsonObject operation = operationNode.AsObject();
-      Assert.AreEqual("rp", operation["op"]!.GetValue<string>(), "Large array reorder should emit replace operations.");
-      string path = operation["p"]!.GetValue<string>();
-      StringAssert.StartsWith(path, "/values/", "Array element replace should target values path.");
-    }
+    Assert.AreEqual(1, operations.Count);
+    Assert.AreEqual("rp", operations[0]!["op"]!.GetValue<string>());
+    Assert.AreEqual("/values", operations[0]!["p"]!.GetValue<string>());
+    AssertJsonEquivalent(modifiedJson, JsonMorph.ApplyPatch(originalJson, patchJson));
   }
 
   [TestMethod]
@@ -1358,16 +1352,9 @@ public sealed class GenerateTests
     string expectedPatch = """
         [
           {
-            "op": "rm",
-            "p": "/Section/0"
-          },
-          {
-            "op": "rm",
-            "p": "/Section/0"
-          },
-          {
-            "op": "rm",
-            "p": "/Section/0"
+            "op": "rp",
+            "p": "/Section",
+            "v": []
           }
         ]
         """;
@@ -1582,13 +1569,8 @@ public sealed class GenerateTests
         [
           {
             "op": "rp",
-            "p": "/Section/0",
-            "v": "new-slug1"
-          },
-          {
-            "op": "rp",
-            "p": "/Section/2",
-            "v": "new-slug3"
+            "p": "/Section",
+            "v": ["new-slug1", "slug2", "new-slug3"]
           }
         ]
         """;

@@ -70,7 +70,7 @@ The generated patch uses these operation codes:
 | Copy      | `cp` | Clone the value at `from` and insert it at `path`. |
 | List Diff | `ld` | Apply one or more in-array move operations described by a compact payload. |
 
-`GeneratePatch` automatically chooses between text diffs, moves, list diffs, and full replacements to produce the smallest serialized patch for a change.
+`GeneratePatch` compares several candidate strategies by their serialized UTF-8 size, using the requested formatting. It does not search every possible patch or guarantee a smaller result for every input.
 
 ## Interpreting Paths
 
@@ -91,7 +91,7 @@ Paths follow the [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) syntax. 
   }
   ```
 
-Both methods throw `ArgumentException` if the supplied JSON cannot be parsed and `InvalidOperationException` for unsupported or malformed operations.
+`GeneratePatch` reports malformed input as `ArgumentException`. The apply overloads parse patch JSON with `System.Text.Json` and malformed patch text can throw `JsonException`; malformed document text passed to an unguarded apply can also throw `JsonException`. Unsupported operations and base conflicts throw `InvalidOperationException`. These existing exception types have not been normalized.
 
 ### Output Formatting
 
@@ -111,9 +111,11 @@ Patches describe changes relative to their original base; they are not merge ins
 string result = JsonMorph.ApplyPatch(currentJson, savedPatch, expectedBaseJson: originalJson);
 ```
 
-If the current document differs from the original base, this overload throws `InvalidOperationException` with a `Patch base conflict` message before applying any operation. It conservatively rejects all divergence, including unrelated changes; it does not merge or overwrite concurrent edits. Formatting and object property order are ignored; array order and numeric JSON representations must match. Keep the saved patch and its base so the caller can offer conflict resolution. A base supplied by the caller must be the actual document used to generate that patch.
+If the current document differs from the original base, this overload throws `InvalidOperationException` with a `Patch base conflict` message before applying any operation. It conservatively rejects all divergence, including unrelated changes; it does not merge or overwrite concurrent edits. Formatting and object property order are ignored; array order and numeric JSON representations must match. For an unambiguous comparison, it also rejects duplicate property names anywhere in either document, even when both documents are identical. Keep the saved patch and its base so the caller can offer conflict resolution. A base supplied by the caller must be the actual document used to generate that patch. Persist the result with a storage-level version check or transaction; this in-memory check alone is not atomic.
 
 The existing two-argument overload deliberately retains historical behavior. In particular, an `a` targeting an existing array property appends its entire `v`, even when `v` is another array. An old operation cannot distinguish adding an array-valued property from appending a nested array. Do not apply persisted patches to arbitrary current documents without validating their base. Newly generated array insertions use explicit indices, including for root and nested arrays; older readers already support these paths. See [Patch Format](docs/patch-format.md#add) for details.
+
+The size optimizations do not introduce new operation codes or change how old patches are read. Generated patches may use different existing operations, including array replacement, so older consumers must support the operations and indexed paths they receive. See [Patch size and compatibility](docs/patch-format.md#patch-size-and-compatibility) for measured examples and limitations.
 
 ## How JSONMorph Differs from RFC 6902
 

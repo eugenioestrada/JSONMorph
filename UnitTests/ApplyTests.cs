@@ -9,6 +9,28 @@ namespace UnitTests;
 public sealed class ApplyTests
 {
     [TestMethod]
+    public void ApplyPersistedOperationsRetainsHistoricalSemantics()
+    {
+        const string original = """{"text":"abcdefghijklmnopqrstuvwxyz0123456789","items":["A","B","C"],"dup":"copy me"}""";
+        const string patch = """
+            [
+              {"op":"td","p":"/text","v":{"s":0,"dl":1,"it":"X"}},
+              {"op":"ld","p":"/items","v":{"m":[{"f":2,"t":0}]}},
+              {"op":"cp","p":"/copied","f":"/dup"},
+              {"op":"mv","p":"/items/2","f":"/items/0"},
+              {"op":"a","p":"/items","v":["nested"]},
+              {"op":"rm","p":"/dup"}
+            ]
+            """;
+        const string expected = """{"text":"Xbcdefghijklmnopqrstuvwxyz0123456789","items":["A","B","C",["nested"]],"copied":"copy me"}""";
+
+        AssertJsonEquivalent(expected, JsonMorph.ApplyPatch(original, patch, original));
+        AssertJsonEquivalent(expected, JsonMorph.ApplyPatches(original, patch));
+        AssertThrows<InvalidOperationException>(() => JsonMorph.ApplyPatch(
+            """{"text":"changed","items":["A","B","C"],"dup":"copy me"}""", patch, original), "Patch base conflict");
+    }
+
+    [TestMethod]
     public void ApplyGeneratedArrayPropertyPatchToDivergentBaseReportsConflict()
     {
         string patch = JsonMorph.GeneratePatch("{}", """{"Tag":["saved"]}""");

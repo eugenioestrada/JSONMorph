@@ -28,7 +28,7 @@ Examples:
 - `/employees/1/name` targets the `name` property of the second element in the `employees` array.
 - `/complex~1name/~0value` resolves to `complex/name` property and then the `~value` property under it.
 
-The empty path (`""`) or root (`"/"`) refers to the root document.
+The empty path (`""`) or root (`"/"`) refers to the root document. This legacy rule differs from JSON Pointer: `/` cannot address a root property with an empty name. A trailing empty segment is also ambiguous for generated target paths; the generator uses a safe ancestor replacement where possible. Do not reinterpret existing stored paths.
 
 ## Operation Shapes
 
@@ -126,6 +126,8 @@ the caller must retain the patch and obtain the base or resolve the conflict exp
 
 Text diff operations operate only on string values. `s` is the zero-based character index, `dl` is the number of characters to remove, and `it` is the replacement segment (which can be empty for deletions). If the indices are invalid or the target value is not a string, the patch application fails.
 
+Indices and lengths count UTF-16 code units, as in historical patches. The generator avoids splitting surrogate pairs when creating new text diffs.
+
 ## Validation Rules
 
 JSONMorph performs strict validation:
@@ -168,12 +170,16 @@ Move transfers the value located at pointer `f` to pointer `p` without cloning. 
 ```json
 {
   "op": "cp",
-  "p": "/items/-",
+  "p": "/items/1",
   "f": "/items/0"
 }
 ```
 
 Copy clones the value located at pointer `f` and inserts the clone at pointer `p`. The source value remains intact.
+
+The destination array index must be numeric, between zero and the array length; `-` is not supported. The `f` member must be nonempty: use `/` for the root. A source containing JSON `null` can now be copied, and moving a null value to the root yields `null`; older readers rejected the copy or failed on that root result. A JSON `null` document is now accepted for apply. These are additions to previously failing cases, not changes to successful historical operations.
+
+The historical reader rejects `a` and `rp` with an explicit `v:null`, as well as a missing `v`. The generator still avoids emitting such operations so readers with that behavior can apply new patches. It uses a containing replacement if possible and otherwise fails explicitly, for example when generating `0` → `null`. A future change to emit null-valued operations would require a compatible reader or a negotiated format.
 
 ## List Diff
 
@@ -196,6 +202,25 @@ Copy clones the value located at pointer `f` and inserts the clone at pointer `p
 }
 ```
 
-List diff operations target arrays and apply a sequence of moves within a single payload. Each move removes the element currently at index `f` and reinserts it so it will appear at index `t` after the move is processed. `GeneratePatch` compares the serialized size of emitting individual `mv` operations versus an aggregated `ld` and chooses whichever is smaller.
+List diff operations target arrays and apply a sequence of moves within a single payload. Each move removes the element currently at index `f` and inserts it at `t`, adjusted to `t - 1` when `f < t`. This historical convention differs from `mv`, whose destination is evaluated after removal. `GeneratePatch` compares the serialized size of emitting individual `mv` operations versus an aggregated `ld` and chooses whichever is smaller.
 
+## Patch Size and Compatibility
+
+The generator compares UTF-8 bytes of serialized candidates with the requested compact or indented formatting, including operation separators and indentation. It considers element-wise array edits, reorders, whole-array replacement, and contiguous insertion or removal when the remaining prefix and suffix match. For objects it compares property edits with replacement; at the root it uses replacement only when property edits cannot be applied safely. For strings it compares a single text diff with replacement. Candidates with ambiguous trailing-empty paths, unsupported null add/replace values, or excessive patch depth are excluded. If no applicable candidate can be generated, `GeneratePatch` throws `InvalidOperationException`. These are local choices, not an exhaustive search, and they may cost extra CPU and allocations. An unchanged value still needs no operation, but a patch is not guaranteed to be smaller than the document or any particular alternative.
+
+No operation code or application semantics changed. Persisted patches, including index-free array adds, retain their historical behavior. Newly generated patches can contain different existing operations, so an older reader can apply them only if it supports those codes and indexed paths. In particular, do not assume compatibility with a reader that predates `ld` or another emitted operation. Whole-array replacement, like other operations, is safe against a divergent base only when the caller uses the expected-base overload described above.
+
+The following comparisons use the former generator at commit `fd3fb1b` and the same JSON inputs and formatting on both versions. Values are UTF-8 bytes, not operation counts:
+
+| Case | Compact before → after | Indented before → after |
+| ---- | ----------------------: | -----------------------: |
+| Clear three array entries | 88 → 35 | 156 → 66 |
+| Insert two entries before a long suffix | 472 → 75 | 776 → 135 |
+| Remove those two entries | 452 → 55 | 742 → 101 |
+
+These are illustrative, not universal savings. Reproduce the fixtures, byte counts, historical patch replay, and round-trips with:
+
+```pwsh
+dotnet test UnitTests\UnitTests.csproj --filter FullyQualifiedName~PatchSizeTests --logger "console;verbosity=detailed"
+```
 
