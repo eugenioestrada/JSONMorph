@@ -48,7 +48,8 @@
             <exception cref="T:System.InvalidOperationException">Thrown when the current document differs from the expected base, or the patch is invalid.</exception>
             <remarks>
             This is a conservative whole-document check, not a merge. Whitespace and object property order are ignored;
-            array order and numeric JSON representations must match. Existing two-argument calls retain legacy semantics.
+            array order and numeric JSON representations must match. Documents with duplicate property names are rejected.
+            Existing two-argument calls retain legacy semantics.
             </remarks>
         </member>
         <member name="M:JSONMorph.JsonMorph.ApplyPatches(System.String,System.Collections.Generic.IEnumerable{System.String})">
@@ -87,7 +88,7 @@
             </summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document to compare against the baseline.</param>
-            <returns>A JSON patch array containing the minimal set of operations required to reach the modified document.</returns>
+            <returns>A JSON patch array containing operations that transform the original document.</returns>
             <exception cref="T:System.ArgumentNullException">Thrown when <paramref name="originalJson"/> or <paramref name="modifiedJson"/> is <see langword="null"/>.</exception>
             <exception cref="T:System.ArgumentException">Thrown when either JSON document cannot be parsed.</exception>
         </member>

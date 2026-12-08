@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -37,6 +38,8 @@ public static class JsonMorph
     private const string ListDiffMoveToPropertyName = "t";
 
     private const int MaxReorderAnalysisLength = 256;
+    // JsonNode.Parse uses the default System.Text.Json depth limit.
+    private const int MaxPatchDepth = 64;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -93,7 +96,8 @@ public static class JsonMorph
     /// <exception cref="InvalidOperationException">Thrown when the current document differs from the expected base, or the patch is invalid.</exception>
     /// <remarks>
     /// This is a conservative whole-document check, not a merge. Whitespace and object property order are ignored;
-    /// array order and numeric JSON representations must match. Existing two-argument calls retain legacy semantics.
+    /// array order and numeric JSON representations must match. Documents with duplicate property names are rejected.
+    /// Existing two-argument calls retain legacy semantics.
     /// </remarks>
     public static string ApplyPatch(string jsonDocument, string jsonPatch, string expectedBaseJson)
     {
@@ -103,9 +107,10 @@ public static class JsonMorph
 
         using JsonDocument current = ParseJsonDocument(jsonDocument, nameof(jsonDocument));
         using JsonDocument expected = ParseJsonDocument(expectedBaseJson, nameof(expectedBaseJson));
-        if (!ElementsEqual(current.RootElement, expected.RootElement))
+        if (HasDuplicateProperties(current.RootElement) || HasDuplicateProperties(expected.RootElement) ||
+            !ElementsEqual(current.RootElement, expected.RootElement))
         {
-            throw new InvalidOperationException("Patch base conflict: the current document differs from the expected base.");
+            throw new InvalidOperationException("Patch base conflict: documents differ or contain duplicate property names.");
         }
 
         return ApplyPatch(jsonDocument, jsonPatch);
@@ -135,7 +140,11 @@ public static class JsonMorph
         ArgumentNullException.ThrowIfNull(jsonDocument);
         ArgumentNullException.ThrowIfNull(jsonPatches);
 
-        JsonNode root = ParseJsonNode(jsonDocument, nameof(jsonDocument));
+        JsonNode? root = JsonNode.Parse(jsonDocument);
+        if (root is null && !string.Equals(jsonDocument.Trim(), "null", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Invalid JSON document.", nameof(jsonDocument));
+        }
 
         foreach (string jsonPatch in jsonPatches)
         {
@@ -148,7 +157,7 @@ public static class JsonMorph
             ApplyPatchOperations(ref root, operationsArray);
         }
 
-        return root.ToJsonString(writeIndented ? SerializerOptions : null);
+        return root?.ToJsonString(writeIndented ? SerializerOptions : null) ?? "null";
     }
 
     /// <summary>
@@ -165,7 +174,7 @@ public static class JsonMorph
         return ApplyPatches(jsonDocument, (IEnumerable<string>)jsonPatches);
     }
 
-    private static void ApplyPatchOperations(ref JsonNode root, JsonArray operationsArray)
+    private static void ApplyPatchOperations(ref JsonNode? root, JsonArray operationsArray)
     {
         foreach (PatchOperation operation in ToPatchOperations(operationsArray))
         {
@@ -178,7 +187,7 @@ public static class JsonMorph
     /// </summary>
     /// <param name="originalJson">The baseline JSON document.</param>
     /// <param name="modifiedJson">The updated JSON document to compare against the baseline.</param>
-    /// <returns>A JSON patch array containing the minimal set of operations required to reach the modified document.</returns>
+    /// <returns>A JSON patch array containing operations that transform the original document.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="originalJson"/> or <paramref name="modifiedJson"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when either JSON document cannot be parsed.</exception>
     public static string GeneratePatch(string originalJson, string modifiedJson)
@@ -200,7 +209,11 @@ public static class JsonMorph
         using JsonDocument modifiedDocument = ParseJsonDocument(modifiedJson, nameof(modifiedJson));
 
         var collectedOperations = new List<JsonObject>();
-        CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations);
+        CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
+        if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
+        {
+            throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
+        }
 
         var operationsArray = new JsonArray();
         foreach (JsonObject operation in collectedOperations)
@@ -223,7 +236,7 @@ public static class JsonMorph
         }
     }
 
-    private static void CollectDifferences(JsonElement? original, JsonElement? modified, string path, List<JsonObject> operations)
+    private static void CollectDifferences(JsonElement? original, JsonElement? modified, string path, List<JsonObject> operations, bool writeIndented)
     {
         if (original.HasValue && modified.HasValue && ElementsEqual(original.Value, modified.Value))
         {
@@ -235,7 +248,7 @@ public static class JsonMorph
             modified.Value.ValueKind == JsonValueKind.Object)
         {
             var propertyOperations = new List<JsonObject>();
-            DiffObject(original.Value, modified.Value, path, propertyOperations);
+            DiffObject(original.Value, modified.Value, path, propertyOperations, writeIndented);
 
             if (propertyOperations.Count == 0)
             {
@@ -243,10 +256,10 @@ public static class JsonMorph
             }
 
             JsonObject replaceOperation = CreateReplaceOperation(path, ElementToNode(modified.Value));
-            int replaceSize = CalculateOperationSize(replaceOperation);
-            int propertySize = CalculateOperationsSize(propertyOperations);
+            int replaceSize = CalculatePatchSize(new[] { replaceOperation }, writeIndented);
+            int propertySize = CalculatePatchSize(propertyOperations, writeIndented);
 
-            if (!string.IsNullOrEmpty(path) && replaceSize < propertySize)
+            if ((!string.IsNullOrEmpty(path) || propertySize == int.MaxValue) && replaceSize < propertySize)
             {
                 operations.Add(replaceOperation);
             }
@@ -262,7 +275,23 @@ public static class JsonMorph
             original.Value.ValueKind == JsonValueKind.Array &&
             modified.Value.ValueKind == JsonValueKind.Array)
         {
-            DiffArray(original.Value, modified.Value, path, operations);
+            var arrayOperations = new List<JsonObject>();
+            DiffArray(original.Value, modified.Value, path, arrayOperations, writeIndented);
+            List<JsonObject>? insertionOrRemoval = TryBuildArrayInsertionOrRemoval(original.Value, modified.Value, path);
+            if (insertionOrRemoval is not null &&
+                CalculatePatchSize(insertionOrRemoval, writeIndented) < CalculatePatchSize(arrayOperations, writeIndented))
+            {
+                arrayOperations = insertionOrRemoval;
+            }
+            JsonObject replaceOperation = CreateReplaceOperation(path, ElementToNode(modified.Value));
+            if (CalculatePatchSize(new[] { replaceOperation }, writeIndented) < CalculatePatchSize(arrayOperations, writeIndented))
+            {
+                operations.Add(replaceOperation);
+            }
+            else
+            {
+                operations.AddRange(arrayOperations);
+            }
             return;
         }
 
@@ -270,7 +299,7 @@ public static class JsonMorph
             original.Value.ValueKind == JsonValueKind.String &&
             modified.Value.ValueKind == JsonValueKind.String)
         {
-            AppendTextDiffOperations(path, original.Value.GetString() ?? string.Empty, modified.Value.GetString() ?? string.Empty, operations);
+            AppendTextDiffOperations(path, original.Value.GetString() ?? string.Empty, modified.Value.GetString() ?? string.Empty, operations, writeIndented);
             return;
         }
 
@@ -296,18 +325,30 @@ public static class JsonMorph
         }
     }
 
-    private static void DiffObject(JsonElement original, JsonElement modified, string path, List<JsonObject> operations)
+    private static void DiffObject(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented)
     {
         var processed = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, JsonElement>? originalProperties = null;
+        if (original.GetPropertyCount() >= 32)
+        {
+            originalProperties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (JsonProperty property in original.EnumerateObject())
+            {
+                originalProperties[property.Name] = property.Value;
+            }
+        }
 
         foreach (JsonProperty property in modified.EnumerateObject())
         {
             processed.Add(property.Name);
             string childPath = AppendPath(path, property.Name);
 
-            if (original.TryGetProperty(property.Name, out JsonElement originalValue))
+            bool found = originalProperties is null
+                ? original.TryGetProperty(property.Name, out JsonElement originalValue)
+                : originalProperties.TryGetValue(property.Name, out originalValue);
+            if (found)
             {
-                CollectDifferences(originalValue, property.Value, childPath, operations);
+                CollectDifferences(originalValue, property.Value, childPath, operations, writeIndented);
             }
             else
             {
@@ -324,7 +365,7 @@ public static class JsonMorph
         }
     }
 
-    private static void DiffArray(JsonElement original, JsonElement modified, string path, List<JsonObject> operations)
+    private static void DiffArray(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented)
     {
         List<JsonElement> originalItems = original.EnumerateArray().ToList();
         List<JsonElement> modifiedItems = modified.EnumerateArray().ToList();
@@ -353,33 +394,135 @@ public static class JsonMorph
             return;
         }
 
+        var reorderOperations = new List<JsonObject>();
+        bool hasReorder = originalItems.Count == modifiedItems.Count &&
+            TryEmitReorderOperations(originalItems, modifiedItems, path, reorderOperations, writeIndented);
         if (originalItems.Count == modifiedItems.Count &&
-            TryEmitReorderOperations(originalItems, modifiedItems, path, operations))
+            TryCreateForwardMove(originalItems, modifiedItems, path, sharedPrefixLength, out JsonObject? forwardMove) &&
+            (!hasReorder || CalculatePatchSize(new[] { forwardMove! }, writeIndented) < CalculatePatchSize(reorderOperations, writeIndented)))
         {
-            return;
+            reorderOperations.Clear();
+            reorderOperations.Add(forwardMove!);
+            hasReorder = true;
         }
-
+        var positionalOperations = new List<JsonObject>();
         int minCount = Math.Min(originalItems.Count, modifiedItems.Count);
         for (int i = 0; i < minCount; i++)
         {
             string childPath = AppendIndex(path, i);
-            CollectDifferences(originalItems[i], modifiedItems[i], childPath, operations);
+            CollectDifferences(originalItems[i], modifiedItems[i], childPath, positionalOperations, writeIndented);
         }
 
         if (modifiedItems.Count > originalItems.Count)
         {
             for (int i = originalItems.Count; i < modifiedItems.Count; i++)
             {
-                operations.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modifiedItems[i])));
+                positionalOperations.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modifiedItems[i])));
             }
         }
         else if (originalItems.Count > modifiedItems.Count)
         {
             for (int i = modifiedItems.Count; i < originalItems.Count; i++)
             {
-                operations.Add(CreateRemoveOperation(AppendIndex(path, modifiedItems.Count)));
+                positionalOperations.Add(CreateRemoveOperation(AppendIndex(path, modifiedItems.Count)));
             }
         }
+
+        if (hasReorder && CalculatePatchSize(reorderOperations, writeIndented) < CalculatePatchSize(positionalOperations, writeIndented))
+        {
+            operations.AddRange(reorderOperations);
+        }
+        else
+        {
+            operations.AddRange(positionalOperations);
+        }
+    }
+
+    private static bool TryCreateForwardMove(List<JsonElement> original, List<JsonElement> modified, string path, int first, out JsonObject? operation)
+    {
+        operation = null;
+        if (original.Count > MaxReorderAnalysisLength || first >= original.Count - 1)
+            return false;
+
+        for (int target = first + 1; target < original.Count; target++)
+        {
+            if (!ElementsEqual(original[target], modified[target - 1]))
+                return false;
+            if (!ElementsEqual(original[first], modified[target]))
+                continue;
+            bool suffixMatches = true;
+            for (int i = target + 1; i < original.Count; i++)
+            {
+                if (!ElementsEqual(original[i], modified[i]))
+                {
+                    suffixMatches = false;
+                    break;
+                }
+            }
+            if (suffixMatches)
+            {
+                operation = CreateMoveOperation(AppendIndex(path, target), AppendIndex(path, first));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<JsonObject>? TryBuildArrayInsertionOrRemoval(JsonElement original, JsonElement modified, string path)
+    {
+        List<JsonElement> originalItems = original.EnumerateArray().ToList();
+        List<JsonElement> modifiedItems = modified.EnumerateArray().ToList();
+        int prefix = CountSharedPrefix(originalItems, modifiedItems);
+        int suffix = CountSharedSuffix(originalItems, modifiedItems, prefix);
+        var operations = new List<JsonObject>();
+
+        if (modifiedItems.Count > originalItems.Count && prefix + suffix == originalItems.Count)
+        {
+            for (int i = prefix; i < modifiedItems.Count - suffix; i++)
+            {
+                operations.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modifiedItems[i])));
+            }
+        }
+        else if (originalItems.Count > modifiedItems.Count && prefix + suffix == modifiedItems.Count)
+        {
+            for (int i = 0; i < originalItems.Count - modifiedItems.Count; i++)
+            {
+                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix)));
+            }
+        }
+        else
+        {
+            return null;
+        }
+
+        return operations;
+    }
+
+    private static bool HasDuplicateProperties(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonProperty property in element.EnumerateObject())
+            {
+                if (!names.Add(property.Name) || HasDuplicateProperties(property.Value))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in element.EnumerateArray())
+            {
+                if (HasDuplicateProperties(item))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool ElementsEqual(JsonElement left, JsonElement right)
@@ -496,7 +639,7 @@ public static class JsonMorph
         return suffixLength;
     }
 
-    private static bool TryEmitReorderOperations(List<JsonElement> original, List<JsonElement> modified, string path, List<JsonObject> operations)
+    private static bool TryEmitReorderOperations(List<JsonElement> original, List<JsonElement> modified, string path, List<JsonObject> operations, bool writeIndented)
     {
         if (original.Count == 0 || original.Count > MaxReorderAnalysisLength)
         {
@@ -523,8 +666,7 @@ public static class JsonMorph
                 continue;
             }
 
-            int searchStart = Math.Min(targetIndex + 1, Math.Max(workingElements.Count - 1, 0));
-            int currentIndex = FindMatchingIndex(workingElements, workingFingerprints, modified[targetIndex], desiredFingerprint, searchStart);
+            int currentIndex = FindMatchingIndex(workingElements, workingFingerprints, modified[targetIndex], desiredFingerprint, targetIndex + 1);
 
             if (currentIndex < 0)
             {
@@ -552,8 +694,8 @@ public static class JsonMorph
         }
 
         JsonObject listDiffOperation = CreateListDiffOperation(path, moveList);
-        int aggregateMoveSize = CalculateOperationsSize(moveOperations);
-        int listDiffSize = CalculateOperationSize(listDiffOperation);
+        int aggregateMoveSize = CalculatePatchSize(moveOperations, writeIndented);
+        int listDiffSize = CalculatePatchSize(new[] { listDiffOperation }, writeIndented);
 
         if (listDiffSize < aggregateMoveSize)
         {
@@ -569,26 +711,7 @@ public static class JsonMorph
 
     private static int FindMatchingIndex(List<JsonElement> workingElements, List<NodeFingerprint> fingerprints, JsonElement target, NodeFingerprint targetFingerprint, int startIndex)
     {
-        if (workingElements.Count == 0)
-        {
-            return -1;
-        }
-
-        int index = Math.Min(startIndex, workingElements.Count - 1);
-        for (int i = index; i < workingElements.Count; i++)
-        {
-            if (!fingerprints[i].Equals(targetFingerprint))
-            {
-                continue;
-            }
-
-            if (ElementsEqual(workingElements[i], target))
-            {
-                return i;
-            }
-        }
-
-        for (int i = 0; i < index; i++)
+        for (int i = startIndex; i < workingElements.Count; i++)
         {
             if (!fingerprints[i].Equals(targetFingerprint))
             {
@@ -676,21 +799,57 @@ public static class JsonMorph
         return node ?? JsonValue.Create((object?)null)!;
     }
 
-    private static int CalculateOperationsSize(IEnumerable<JsonObject> operations)
+    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented)
     {
-        int total = 0;
+        var array = new JsonArray();
         foreach (JsonObject operation in operations)
         {
-            total += CalculateOperationSize(operation);
+            string path = operation[PathPropertyName]!.GetValue<string>();
+            string op = operation[OpPropertyName]!.GetValue<string>();
+            if (path.EndsWith("/", StringComparison.Ordinal) ||
+                ((op == AddOperationCode || op == ReplaceOperationCode) && operation[ValuePropertyName] is null) ||
+                !FitsPatchDepth(operation, 1))
+            {
+                return int.MaxValue;
+            }
+            array.Add(operation.DeepClone());
         }
 
-        return total;
+        return Encoding.UTF8.GetByteCount(array.ToJsonString(writeIndented ? SerializerOptions : null));
     }
 
-    private static void AppendTextDiffOperations(string path, string original, string modified, ICollection<JsonObject> operations)
+    private static bool FitsPatchDepth(JsonNode? node, int parentDepth)
+    {
+        if (node is JsonObject obj)
+        {
+            int depth = parentDepth + 1;
+            return depth <= MaxPatchDepth && obj.All(property => FitsPatchDepth(property.Value, depth));
+        }
+        if (node is JsonArray array)
+        {
+            int depth = parentDepth + 1;
+            return depth <= MaxPatchDepth && array.All(item => FitsPatchDepth(item, depth));
+        }
+        return true;
+    }
+
+    private static void AppendTextDiffOperations(string path, string original, string modified, ICollection<JsonObject> operations, bool writeIndented)
     {
         int prefixLength = CountSharedStringPrefix(original, modified);
+        if (prefixLength > 0 && prefixLength < original.Length &&
+            char.IsHighSurrogate(original[prefixLength - 1]) && char.IsLowSurrogate(original[prefixLength]))
+        {
+            prefixLength--;
+        }
         int suffixLength = CountSharedStringSuffix(original, modified, prefixLength);
+        if (suffixLength > 0 &&
+            ((original.Length > suffixLength && char.IsHighSurrogate(original[original.Length - suffixLength - 1]) &&
+              char.IsLowSurrogate(original[original.Length - suffixLength])) ||
+             (modified.Length > suffixLength && char.IsHighSurrogate(modified[modified.Length - suffixLength - 1]) &&
+              char.IsLowSurrogate(modified[modified.Length - suffixLength]))))
+        {
+            suffixLength--;
+        }
 
         int deleteLength = original.Length - prefixLength - suffixLength;
         int insertLength = modified.Length - prefixLength - suffixLength;
@@ -699,7 +858,7 @@ public static class JsonMorph
         JsonObject textDiffOperation = CreateTextDiffOperation(path, prefixLength, deleteLength, insertText);
         JsonObject replaceOperation = CreateReplaceOperation(path, JsonValue.Create(modified)!);
 
-        if (CalculateOperationSize(textDiffOperation) < CalculateOperationSize(replaceOperation))
+        if (CalculatePatchSize(new[] { textDiffOperation }, writeIndented) < CalculatePatchSize(new[] { replaceOperation }, writeIndented))
         {
             operations.Add(textDiffOperation);
         }
@@ -785,7 +944,7 @@ public static class JsonMorph
             _ => throw new InvalidOperationException($"Unsupported operation '{opCode}'.")
         };
 
-    private static void ApplyOperation(ref JsonNode root, PatchOperation operation)
+    private static void ApplyOperation(ref JsonNode? root, PatchOperation operation)
     {
         switch (operation.Kind)
         {
@@ -815,7 +974,7 @@ public static class JsonMorph
         }
     }
 
-    private static void ApplyReplace(ref JsonNode root, string path, JsonNode? valueNode)
+    private static void ApplyReplace(ref JsonNode? root, string path, JsonNode? valueNode)
     {
         if (valueNode is null)
         {
@@ -845,7 +1004,7 @@ public static class JsonMorph
         }
     }
 
-    private static void ApplyAdd(ref JsonNode root, string path, JsonNode? valueNode)
+    private static void ApplyAdd(ref JsonNode? root, string path, JsonNode? valueNode)
     {
         if (valueNode is null)
         {
@@ -894,7 +1053,7 @@ public static class JsonMorph
         }
     }
 
-    private static void ApplyRemove(ref JsonNode root, string path)
+    private static void ApplyRemove(ref JsonNode? root, string path)
     {
         if (IsRootPath(path))
         {
@@ -925,7 +1084,7 @@ public static class JsonMorph
 
     
 
-    private static PathLocation ResolveParent(JsonNode root, string path)
+    private static PathLocation ResolveParent(JsonNode? root, string path)
     {
         if (string.IsNullOrEmpty(path) || path[0] != '/')
         {
@@ -1080,13 +1239,7 @@ public static class JsonMorph
         };
     }
 
-    private static int CalculateOperationSize(JsonObject operation)
-    {
-        string serialized = operation.ToJsonString();
-        return serialized.Length;
-    }
-
-    private static void ApplyTextDiff(ref JsonNode root, string path, JsonNode? valueNode)
+    private static void ApplyTextDiff(ref JsonNode? root, string path, JsonNode? valueNode)
     {
         TextDiffInstruction instruction = ParseTextDiffPayload(valueNode);
 
@@ -1126,37 +1279,37 @@ public static class JsonMorph
         }
     }
 
-    private static void ApplyMove(ref JsonNode root, string path, string? fromPath)
+    private static void ApplyMove(ref JsonNode? root, string path, string? fromPath)
     {
         if (string.IsNullOrEmpty(fromPath))
         {
             throw new InvalidOperationException("Move operation requires an 'f' path.");
         }
 
-        JsonNode nodeToMove = ExtractNode(ref root, fromPath);
+        JsonNode? nodeToMove = ExtractNode(ref root, fromPath);
         InsertNodeAtPath(ref root, path, nodeToMove, cloneValue: false);
     }
 
-    private static void ApplyCopy(ref JsonNode root, string path, string? fromPath)
+    private static void ApplyCopy(ref JsonNode? root, string path, string? fromPath)
     {
         if (string.IsNullOrEmpty(fromPath))
         {
             throw new InvalidOperationException("Copy operation requires an 'f' path.");
         }
 
-        JsonNode sourceNode = ResolveNode(root, fromPath);
-        JsonNode nodeToInsert = CloneNode(sourceNode);
+        JsonNode? sourceNode = ResolveNode(root, fromPath);
+        JsonNode? nodeToInsert = sourceNode?.DeepClone();
         InsertNodeAtPath(ref root, path, nodeToInsert, cloneValue: false);
     }
 
-    private static void ApplyListDiff(ref JsonNode root, string path, JsonNode? valueNode)
+    private static void ApplyListDiff(ref JsonNode? root, string path, JsonNode? valueNode)
     {
         if (valueNode is not JsonObject payload)
         {
             throw new InvalidOperationException("List diff operation requires an object payload.");
         }
 
-        JsonNode target = ResolveNode(root, path);
+        JsonNode? target = ResolveNode(root, path);
         if (target is not JsonArray targetArray)
         {
             throw new InvalidOperationException("List diff target must be an array.");
@@ -1186,7 +1339,7 @@ public static class JsonMorph
         }
     }
 
-    private static JsonNode ExtractNode(ref JsonNode root, string path)
+    private static JsonNode? ExtractNode(ref JsonNode? root, string path)
     {
         if (IsRootPath(path))
         {
@@ -1204,22 +1357,22 @@ public static class JsonMorph
                 }
 
                 obj.Remove(property);
-                return value ?? JsonValue.Create((object?)null)!;
+                return value;
 
             case { Parent: JsonArray array, ArrayIndex: int index }:
                 EnsureIndexInRange(index, array.Count - 1);
                 JsonNode? element = array[index];
                 array.RemoveAt(index);
-                return element ?? JsonValue.Create((object?)null)!;
+                return element;
 
             default:
                 throw new InvalidOperationException("Move source not found.");
         }
     }
 
-    private static void InsertNodeAtPath(ref JsonNode root, string path, JsonNode value, bool cloneValue)
+    private static void InsertNodeAtPath(ref JsonNode? root, string path, JsonNode? value, bool cloneValue)
     {
-        JsonNode nodeToInsert = cloneValue ? CloneNode(value) : value;
+        JsonNode? nodeToInsert = cloneValue ? value?.DeepClone() : value;
 
         if (IsRootPath(path))
         {
@@ -1261,7 +1414,7 @@ public static class JsonMorph
         }
     }
 
-    private static JsonNode ResolveNode(JsonNode root, string path)
+    private static JsonNode? ResolveNode(JsonNode? root, string path)
     {
         if (IsRootPath(path))
         {
@@ -1269,7 +1422,7 @@ public static class JsonMorph
         }
 
         var reader = new PathReader(path);
-        JsonNode current = root;
+        JsonNode? current = root;
 
         while (reader.TryRead(out ReadOnlySpan<char> segment))
         {
@@ -1278,6 +1431,21 @@ public static class JsonMorph
                 break;
             }
 
+            if (reader.IsAtEnd && path[^1] != '/')
+            {
+                if (current is JsonObject obj)
+                {
+                    string name = DecodeSegment(segment);
+                    if (!obj.TryGetPropertyValue(name, out JsonNode? value))
+                        throw new InvalidOperationException($"Property '{name}' not found.");
+                    return value;
+                }
+                if (current is JsonArray array && TryParseIndex(segment, out int index))
+                {
+                    EnsureIndexInRange(index, array.Count - 1);
+                    return array[index];
+                }
+            }
             current = NavigateToChild(current, segment);
         }
 
