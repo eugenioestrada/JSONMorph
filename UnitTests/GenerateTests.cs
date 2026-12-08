@@ -9,6 +9,35 @@ namespace UnitTests;
 public sealed class GenerateTests
 {
   [TestMethod]
+  [DataRow("""["first"]""", """["first","second"]""")]
+  [DataRow("""["first"]""", """["first","second","third"]""")]
+  [DataRow("""[["first"]]""", """[["first","second"]]""")]
+  [DataRow("""[["first"]]""", """[["first"],["second"]]""")]
+  [DataRow("""{"items":[["first"]]}""", """{"items":[["first"],["second"],["third"]]}""")]
+  [DataRow("""[["first"]]""", """[["first","second","third"]]""")]
+  public void GenerateArrayAppendRoundTrips(string originalJson, string modifiedJson)
+  {
+    string patch = JsonMorph.GeneratePatch(originalJson, modifiedJson);
+
+    AssertJsonEquivalent(modifiedJson, JsonMorph.ApplyPatch(originalJson, patch));
+  }
+
+  [TestMethod]
+  public void GeneratePatchSupportsCompactFormattingWithoutChangingDefault()
+  {
+    const string originalJson = """{"Tag":["current"]}""";
+    const string modifiedJson = """{"Tag":["current","saved"]}""";
+
+    string compact = JsonMorph.GeneratePatch(originalJson, modifiedJson, writeIndented: false);
+    string indented = JsonMorph.GeneratePatch(originalJson, modifiedJson, writeIndented: true);
+
+    Assert.AreEqual("""[{"op":"a","p":"/Tag/1","v":"saved"}]""", compact);
+    StringAssert.Contains(indented, "\n");
+    Assert.AreEqual(JsonMorph.GeneratePatch(originalJson, modifiedJson), indented);
+    AssertJsonEquivalent(modifiedJson, JsonMorph.ApplyPatch(originalJson, compact));
+  }
+
+  [TestMethod]
   public void GenerateReplacePatchTest()
   {
     string originalJson = """
@@ -69,7 +98,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/fruits",
+            "p": "/fruits/2",
             "v": "cherry"
           }
         ]
@@ -154,7 +183,7 @@ public sealed class GenerateTests
           },
           {
             "op": "a",
-            "p": "/fruits",
+            "p": "/fruits/2",
             "v": "cherry"
           },
           {
@@ -282,7 +311,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/employees",
+            "p": "/employees/0",
             "v": {
               "name": "Alice",
               "age": 28,
@@ -479,7 +508,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/teams/0/members",
+            "p": "/teams/0/members/2",
             "v": "Amy"
           }
         ]
@@ -1177,7 +1206,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/Section",
+            "p": "/Section/3",
             "v": "slug4"
           }
         ]
@@ -1384,7 +1413,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/Section",
+            "p": "/Section/0",
             "v": "first-slug"
           }
         ]
@@ -1488,7 +1517,7 @@ public sealed class GenerateTests
         [
           {
             "op": "a",
-            "p": "/Section",
+            "p": "/Section/3",
             "v": "slug4"
           },
           {

@@ -60,15 +60,55 @@ public static class JsonMorph
     /// Applies a JSON patch document to a JSON payload and returns the transformed JSON.
     /// </summary>
     /// <param name="jsonDocument">The JSON document that will receive the patch.</param>
-    /// <param name="jsonPatch">The JSON patch to apply. The document must be an array of operations encoded with <c>op</c>, <c>path</c>, and optional <c>value</c> members. Text diff (<c>td</c>) operations expect an object payload with <c>start</c>, <c>deleteLength</c>, and <c>insertText</c>.</param>
+    /// <param name="jsonPatch">The JSON patch to apply. The document must be an array of operations encoded with <c>op</c>, <c>p</c>, and optional <c>v</c> members. Text diff (<c>td</c>) operations expect an object payload with <c>s</c>, <c>dl</c>, and <c>it</c>.</param>
     /// <returns>The patched JSON document serialized with indented formatting.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="jsonDocument"/> or <paramref name="jsonPatch"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when the JSON payload or patch cannot be parsed.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the patch contains unsupported or invalid operations.</exception>
     public static string ApplyPatch(string jsonDocument, string jsonPatch)
+        => ApplyPatch(jsonDocument, jsonPatch, writeIndented: true);
+
+    /// <summary>
+    /// Applies a patch with explicit output formatting.
+    /// </summary>
+    /// <param name="jsonDocument">The JSON document that will receive the patch.</param>
+    /// <param name="jsonPatch">The JSON patch array to apply.</param>
+    /// <param name="writeIndented">Whether to indent the resulting document.</param>
+    /// <returns>The patched JSON document.</returns>
+    public static string ApplyPatch(string jsonDocument, string jsonPatch, bool writeIndented)
     {
         ArgumentNullException.ThrowIfNull(jsonPatch);
-        return ApplyPatches(jsonDocument, new[] { jsonPatch });
+        return ApplyPatches(jsonDocument, new[] { jsonPatch }, writeIndented);
+    }
+
+    /// <summary>
+    /// Applies a patch only if the current document matches the original base used to generate it.
+    /// </summary>
+    /// <param name="jsonDocument">The current JSON document.</param>
+    /// <param name="jsonPatch">The JSON patch array to apply.</param>
+    /// <param name="expectedBaseJson">The original base used to generate the patch.</param>
+    /// <returns>The patched JSON document with indented formatting.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
+    /// <exception cref="ArgumentException">Thrown when a base document cannot be parsed.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the current document differs from the expected base, or the patch is invalid.</exception>
+    /// <remarks>
+    /// This is a conservative whole-document check, not a merge. Whitespace and object property order are ignored;
+    /// array order and numeric JSON representations must match. Existing two-argument calls retain legacy semantics.
+    /// </remarks>
+    public static string ApplyPatch(string jsonDocument, string jsonPatch, string expectedBaseJson)
+    {
+        ArgumentNullException.ThrowIfNull(jsonDocument);
+        ArgumentNullException.ThrowIfNull(jsonPatch);
+        ArgumentNullException.ThrowIfNull(expectedBaseJson);
+
+        using JsonDocument current = ParseJsonDocument(jsonDocument, nameof(jsonDocument));
+        using JsonDocument expected = ParseJsonDocument(expectedBaseJson, nameof(expectedBaseJson));
+        if (!ElementsEqual(current.RootElement, expected.RootElement))
+        {
+            throw new InvalidOperationException("Patch base conflict: the current document differs from the expected base.");
+        }
+
+        return ApplyPatch(jsonDocument, jsonPatch);
     }
 
     /// <summary>
@@ -81,6 +121,16 @@ public static class JsonMorph
     /// <exception cref="ArgumentException">Thrown when the sequence contains a <see langword="null"/> patch.</exception>
     /// <exception cref="InvalidOperationException">Thrown when any patch contains unsupported or invalid operations.</exception>
     public static string ApplyPatches(string jsonDocument, IEnumerable<string> jsonPatches)
+        => ApplyPatches(jsonDocument, jsonPatches, writeIndented: true);
+
+    /// <summary>
+    /// Applies a sequence of patches with explicit output formatting.
+    /// </summary>
+    /// <param name="jsonDocument">The JSON document that will receive the patches.</param>
+    /// <param name="jsonPatches">The ordered collection of JSON patch arrays.</param>
+    /// <param name="writeIndented">Whether to indent the resulting document.</param>
+    /// <returns>The patched JSON document.</returns>
+    public static string ApplyPatches(string jsonDocument, IEnumerable<string> jsonPatches, bool writeIndented)
     {
         ArgumentNullException.ThrowIfNull(jsonDocument);
         ArgumentNullException.ThrowIfNull(jsonPatches);
@@ -98,7 +148,7 @@ public static class JsonMorph
             ApplyPatchOperations(ref root, operationsArray);
         }
 
-        return root.ToJsonString(SerializerOptions);
+        return root.ToJsonString(writeIndented ? SerializerOptions : null);
     }
 
     /// <summary>
@@ -132,6 +182,16 @@ public static class JsonMorph
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="originalJson"/> or <paramref name="modifiedJson"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when either JSON document cannot be parsed.</exception>
     public static string GeneratePatch(string originalJson, string modifiedJson)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented: true);
+
+    /// <summary>
+    /// Generates a patch with explicit output formatting.
+    /// </summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <returns>A JSON patch array.</returns>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
@@ -148,7 +208,7 @@ public static class JsonMorph
             operationsArray.Add(operation);
         }
 
-        return operationsArray.ToJsonString(SerializerOptions);
+        return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
     }
 
     private static JsonDocument ParseJsonDocument(string json, string parameterName)
@@ -281,14 +341,7 @@ public static class JsonMorph
         {
             int insertIndex = sharedPrefixLength;
             JsonNode valueToInsert = ElementToNode(modifiedItems[insertIndex]);
-            if (insertIndex == originalItems.Count)
-            {
-                operations.Add(CreateAddOperation(path, valueToInsert));
-            }
-            else
-            {
-                operations.Add(CreateAddOperation(AppendIndex(path, insertIndex), valueToInsert));
-            }
+            operations.Add(CreateAddOperation(AppendIndex(path, insertIndex), valueToInsert));
 
             return;
         }
@@ -317,7 +370,7 @@ public static class JsonMorph
         {
             for (int i = originalItems.Count; i < modifiedItems.Count; i++)
             {
-                operations.Add(CreateAddOperation(path, ElementToNode(modifiedItems[i])));
+                operations.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modifiedItems[i])));
             }
         }
         else if (originalItems.Count > modifiedItems.Count)
