@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using JSONMorph;
 
@@ -7,6 +8,69 @@ namespace UnitTests;
 [TestClass]
 public sealed class ApplyTests
 {
+    [TestMethod]
+    public void ApplyGeneratedArrayPropertyPatchToDivergentBaseReportsConflict()
+    {
+        string patch = JsonMorph.GeneratePatch("{}", """{"Tag":["saved"]}""");
+
+        AssertThrows<InvalidOperationException>(() =>
+            JsonMorph.ApplyPatch("""{"Tag":["current"]}""", patch, expectedBaseJson: "{}"),
+            "Patch base conflict");
+    }
+
+    [TestMethod]
+    public void ApplyLegacyArrayPropertyPatchRetainsHistoricalSemantics()
+    {
+        const string patch = """[{"op":"a","p":"/Tag","v":["saved"]}]""";
+        const string current = """{"Tag":["current"]}""";
+
+        string result = JsonMorph.ApplyPatch(current, patch);
+
+        AssertJsonEquivalent("""{"Tag":["current",["saved"]]}""", result);
+        AssertThrows<JsonException>(() => JsonSerializer.Deserialize<Dictionary<string, List<string>>>(result));
+        AssertJsonEquivalent("""{"Tag":["saved"]}""", JsonMorph.ApplyPatch("{}", patch, expectedBaseJson: "{}"));
+        AssertJsonEquivalent(result, JsonMorph.ApplyPatch(current, patch, expectedBaseJson: current));
+    }
+
+    [TestMethod]
+    public void ApplyPatchWithExpectedBaseIgnoresFormattingButRejectsUnrelatedChanges()
+    {
+        const string expectedBase = """{"title":"draft","Tag":["current"]}""";
+        const string patch = """[{"op":"a","p":"/Tag","v":"saved"}]""";
+        const string equivalent = """
+        { "Tag": ["current"], "title": "draft" }
+        """;
+
+        AssertJsonEquivalent("""{"title":"draft","Tag":["current","saved"]}""",
+            JsonMorph.ApplyPatch(equivalent, patch, expectedBaseJson: expectedBase));
+        AssertThrows<InvalidOperationException>(() => JsonMorph.ApplyPatch(
+            """{"title":"edited elsewhere","Tag":["current"]}""", patch, expectedBaseJson: expectedBase),
+            "Patch base conflict");
+        AssertThrows<ArgumentNullException>(() =>
+            JsonMorph.ApplyPatch(equivalent, patch, expectedBaseJson: null!));
+        AssertThrows<ArgumentException>(() =>
+            JsonMorph.ApplyPatch(equivalent, patch, expectedBaseJson: "not json"));
+    }
+
+    [TestMethod]
+    public void ApplyPatchFormattingOverloadsPreserveReplayAndLegacyDefaults()
+    {
+        const string original = """{"Tag":["current"]}""";
+        const string first = """[{"op":"a","p":"/Tag","v":"saved"}]""";
+        const string second = """[{"op":"a","p":"/Tag/2","v":"last"}]""";
+
+        Assert.AreEqual("""{"Tag":["current","saved"]}""",
+            JsonMorph.ApplyPatch(original, first, writeIndented: false));
+        Assert.AreEqual("""{"Tag":["current","saved","last"]}""",
+            JsonMorph.ApplyPatches(original, new[] { first, second }, writeIndented: false));
+        Assert.AreEqual(original,
+            JsonMorph.ApplyPatches(original, Array.Empty<string>(), writeIndented: false));
+        Assert.AreEqual(JsonMorph.ApplyPatch(original, first),
+            JsonMorph.ApplyPatch(original, first, writeIndented: true));
+        Assert.AreEqual(JsonMorph.ApplyPatches(original, first, second),
+            JsonMorph.ApplyPatches(original, new[] { first, second }, writeIndented: true));
+    }
+
     private static void AssertThrows<TException>(Action action, string? expectedMessage = null) where TException : Exception
     {
         try

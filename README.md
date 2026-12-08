@@ -24,7 +24,7 @@ You can also add the package reference directly to your project file:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="JSONMorph" Version="1.0.0" />
+  <PackageReference Include="JSONMorph" Version="1.3.0" />
 </ItemGroup>
 ```
 
@@ -93,6 +93,28 @@ Paths follow the [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) syntax. 
 
 Both methods throw `ArgumentException` if the supplied JSON cannot be parsed and `InvalidOperationException` for unsupported or malformed operations.
 
+### Output Formatting
+
+Existing overloads continue to return indented JSON. Request compact output explicitly:
+
+```csharp
+string compactPatch = JsonMorph.GeneratePatch(original, updated, writeIndented: false);
+string compactResult = JsonMorph.ApplyPatch(original, compactPatch, writeIndented: false);
+string compactReplay = JsonMorph.ApplyPatches(original, new[] { patchA, patchB }, writeIndented: false);
+```
+
+### Applying to a Potentially Changed Base
+
+Patches describe changes relative to their original base; they are not merge instructions. Retain that base and use the guarded overload when the current document may have changed:
+
+```csharp
+string result = JsonMorph.ApplyPatch(currentJson, savedPatch, expectedBaseJson: originalJson);
+```
+
+If the current document differs from the original base, this overload throws `InvalidOperationException` with a `Patch base conflict` message before applying any operation. It conservatively rejects all divergence, including unrelated changes; it does not merge or overwrite concurrent edits. Formatting and object property order are ignored; array order and numeric JSON representations must match. Keep the saved patch and its base so the caller can offer conflict resolution. A base supplied by the caller must be the actual document used to generate that patch.
+
+The existing two-argument overload deliberately retains historical behavior. In particular, an `a` targeting an existing array property appends its entire `v`, even when `v` is another array. An old operation cannot distinguish adding an array-valued property from appending a nested array. Do not apply persisted patches to arbitrary current documents without validating their base. Newly generated array insertions use explicit indices, including for root and nested arrays; older readers already support these paths. See [Patch Format](docs/patch-format.md#add) for details.
+
 ## How JSONMorph Differs from RFC 6902
 
 JSONMorph borrows the idea of JSON Pointer paths from the standard, but it intentionally diverges to favor small payloads and deterministic behavior:
@@ -100,7 +122,7 @@ JSONMorph borrows the idea of JSON Pointer paths from the standard, but it inten
 - Compact member names (`p`, `v`, `f`, `s`, `dl`, `it`, `m`) reduce message size beyond what shorter op codes provide.
 - Text diffs (`td`) apply character-level edits to strings with the `s`/`dl`/`it` payload, avoiding whole-value replacements when a headline or paragraph changes slightly. RFC 6902 replaces the entire string.
 - List diffs (`ld`) bundle multiple in-array moves into a single instruction when it serializes smaller than separate move operations. The standard has no aggregate list-diff primitive.
-- Adds are context-aware: inserting into an existing array property without an index appends by default, whereas RFC 6902 requires pointing directly at the array index.
+- Legacy adds are context-aware: inserting into an existing array property without an index appends, whereas RFC 6902 requires pointing directly at the array index. Newly generated array insertions always include an index.
 - Patches are emitted with deterministic formatting (`System.Text.Json` + invariant culture) so the exact text stays stable across machines.
 - Copy (`cp`) and move (`mv`) mirror RFC 6902 intent but rely on compact codes and the `f` pointer field; the standard's `test` operation is intentionally omitted to keep the surface minimal.
 

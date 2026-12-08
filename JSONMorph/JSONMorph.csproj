@@ -7,13 +7,13 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <DocumentationFile>$(OutputPath)$(AssemblyName).xml</DocumentationFile>
     <PackageId>JSONMorph</PackageId>
-    <Version>1.1.0</Version>
+    <Version>1.3.0</Version>
     <Authors>JSONMorph Contributors</Authors>
     <Company>JSONMorph</Company>
     <Product>JSONMorph</Product>
     <Description>High-performance helpers for morphing JSON documents using compact patches with minimal allocations and culture-invariant formatting.</Description>
     <PackageTags>json;patch;diff;dotnet</PackageTags>
-    <RepositoryUrl>https://github.com/your-org/JSONMorph</RepositoryUrl>
+    <RepositoryUrl>https://github.com/eugenioestrada/JSONMorph</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/eugenioestrada/JSONMorph</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -22,7 +22,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' != ''">true</ContinuousIntegrationBuild>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <PackageReleaseNotes>Added text diff operation for string properties.</PackageReleaseNotes>
+    <PackageReleaseNotes>Fixed generated insertions into root and nested arrays using explicit indices. Added opt-in expected-base validation and compact output overloads. Existing API signatures, indented defaults, and legacy patch application semantics are preserved; generated array append paths now include indices.</PackageReleaseNotes>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
   </PropertyGroup>

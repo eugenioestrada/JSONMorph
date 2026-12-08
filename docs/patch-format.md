@@ -69,6 +69,25 @@ The empty path (`""`) or root (`"/"`) refers to the root document.
 
 If the path points to an existing property containing an array, the value is appended to that array.
 
+This legacy rule applies to the complete value, including an array value: applying
+`{"op":"a","p":"/Tag","v":["saved"]}` to `{"Tag":["current"]}` produces
+`{"Tag":["current",["saved"]]}`, not a replacement or a flattened union. The same
+operation creates an array-valued property when `Tag` is absent. Its original
+intent cannot be inferred from the operation alone.
+
+`GeneratePatch` now uses explicit indexed paths for every array insertion, including
+appends (`/Tag/1`), root arrays (`/1`), and arrays inside arrays (`/0/1`). Existing
+readers already understand these operations. Property creation still uses the
+property path with the complete value. Historical index-free patches remain readable
+with their original semantics; generation output changes, not the operation schema.
+
+Always replay a patch against its original base. When the current document may differ,
+use `ApplyPatch(currentJson, patch, expectedBaseJson: originalJson)` to reject a base
+conflict before application. This optional whole-document check is not a three-way
+merge and rejects even unrelated changes. Two-argument calls do not detect conflicts.
+If the base is unavailable, the library cannot safely disambiguate historical adds;
+the caller must retain the patch and obtain the base or resolve the conflict explicitly.
+
 ### Remove
 
 | Member | Attribute | Type | Description |

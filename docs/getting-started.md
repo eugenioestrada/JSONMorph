@@ -51,6 +51,19 @@ string result = JsonMorph.ApplyPatch(original, patch);
 
 `result` now matches the `modified` document. Any failure to parse JSON or invalid patch input produces an exception. Wrap calls in `try`/`catch` when working with untrusted payloads.
 
+For stored edits whose target may have changed, keep the exact original base and
+use `JsonMorph.ApplyPatch(currentJson, patch, expectedBaseJson: original)`. Any
+base divergence throws `InvalidOperationException` with a `Patch base conflict`
+message before patch application. The check ignores whitespace and object property
+order, but requires matching array order and numeric JSON representations. It
+rejects unrelated concurrent changes too; it does not merge. Preserve the patch
+and base for explicit conflict resolution. The two-argument overload remains
+unguarded for compatibility, including legacy array append semantics.
+
+To omit indentation, pass `writeIndented: false` to `GeneratePatch`, `ApplyPatch`,
+or the `IEnumerable<string>` overload of `ApplyPatches`. Existing overloads remain
+indented. The guarded overload above always returns indented JSON.
+
 ## Apply Multiple Patches
 
 When replaying a change log, use `ApplyPatches`. Patches are applied in the order they are provided.
