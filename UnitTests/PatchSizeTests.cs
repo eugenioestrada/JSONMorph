@@ -647,6 +647,99 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
+    public void ModifiedPropertyRenamesUseMovesAndSmallerSubtreeEdits()
+    {
+        string payload = new string('x', 1024);
+        string[] beforeValues =
+        [
+            JsonSerializer.Serialize(new { id = 1, payload, stable = true }),
+            JsonSerializer.Serialize(Enumerable.Range(0, 12).Select(i => $"{i:D2}-{payload}").ToArray()),
+            JsonSerializer.Serialize(payload)
+        ];
+        string[] afterValues =
+        [
+            JsonSerializer.Serialize(new { id = 2, payload, stable = true, added = "yes" }),
+            JsonSerializer.Serialize(Enumerable.Range(0, 12).Select(i => i == 7 ? $"changed-{payload}" : $"{i:D2}-{payload}").ToArray()),
+            JsonSerializer.Serialize(payload[..512] + "changed" + payload[519..])
+        ];
+
+        for (int i = 0; i < beforeValues.Length; i++)
+        {
+            string original = $$$"""{"box":{"old/~":{{{beforeValues[i]}}},"keep":true}}""";
+            string modified = $$$"""{"box":{"new/~":{{{afterValues[i]}}},"keep":true}}""";
+            string sourcePath = "/box/old~1~0";
+            string destinationPath = "/box/new~1~0";
+            var addRemove = new JsonArray(
+                new JsonObject
+                {
+                    ["op"] = "a",
+                    ["p"] = destinationPath,
+                    ["v"] = JsonNode.Parse(afterValues[i])!.DeepClone()
+                },
+                new JsonObject { ["op"] = "rm", ["p"] = sourcePath });
+
+            foreach (bool indented in new[] { false, true })
+            {
+                string patch = JsonMorph.GeneratePatch(original, modified, indented);
+                JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+                Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
+                Assert.AreEqual(sourcePath, operations[0]!["f"]!.GetValue<string>());
+                Assert.AreEqual(destinationPath, operations[0]!["p"]!.GetValue<string>());
+                Assert.IsLessThan(
+                    Encoding.UTF8.GetByteCount(addRemove.ToJsonString(new JsonSerializerOptions { WriteIndented = indented })),
+                    Encoding.UTF8.GetByteCount(patch));
+                Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
+                    JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ModifiedRenameDoesNotGuessAmongMultipleOrUnrelatedValues()
+    {
+        string payload = new string('x', 512);
+        string original = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["old-a"] = new { id = 1, payload },
+            ["old-b"] = new { id = 2, payload }
+        });
+        string modified = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new-a"] = new { id = 3, payload },
+            ["new-b"] = new { id = 4, payload }
+        });
+        string unrelatedOriginal = JsonSerializer.Serialize(new { old = new string('a', 1024) });
+        string unrelatedModified = JsonSerializer.Serialize(new { renamed = new string('b', 1024) });
+
+        foreach ((string before, string after) in new[]
+        {
+            (original, modified),
+            (unrelatedOriginal, unrelatedModified)
+        })
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray()
+                .Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after),
+                JsonNode.Parse(JsonMorph.ApplyPatch(before, patch, before))));
+        }
+    }
+
+    [TestMethod]
+    public void ModifiedRenameRejectsDuplicateNestedPropertyNames()
+    {
+        const string original = """{"old":{"stable":true,"value":1,"value":2}}""";
+        const string modified = """{"new":{"stable":true,"value":3}}""";
+        string patch = JsonMorph.GeneratePatch(original, modified, writeIndented: false);
+
+        JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+        Assert.IsFalse(operations.Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+        CollectionAssert.AreEquivalent(new[] { "a", "rm" }, operations
+            .Select(operation => operation!["op"]!.GetValue<string>()).ToArray());
+    }
+
+    [TestMethod]
     [DataRow(2)]
     [DataRow(4)]
     public void ForwardBlockReorderUsesHistoricalMoveConventionsAndFewerBytes(int blockSize)

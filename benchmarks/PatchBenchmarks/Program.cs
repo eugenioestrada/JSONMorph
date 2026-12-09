@@ -207,6 +207,7 @@ foreach (JsonMorphVersion reader in versions)
 }
 
 var legacyCompatibility = new List<object>();
+var legacyHistorical = new List<object>();
 if (args.Length == 4)
 {
     using var legacy = new LegacyReader(args[3]);
@@ -237,6 +238,42 @@ if (args.Length == 4)
 
         legacyCompatibility.Add(new { @case = evaluationCase.Name, format = indented ? "indented" : "compact",
             containsCopy, appliedToIntendedDocument = compatible, error });
+    }
+
+    foreach (string historicalFixturePath in fixturePaths)
+    {
+        JsonArray fixtures = JsonNode.Parse(File.ReadAllText(historicalFixturePath))!.AsArray();
+        foreach (JsonObject fixture in fixtures.Cast<JsonObject>())
+        {
+            string name = fixture["name"]!.GetValue<string>();
+            string current = fixture["base"]!.GetValue<string>();
+            string[] patches = fixture["patches"]!.AsArray().Select(patch => patch!.GetValue<string>()).ToArray();
+            string expected = fixture["expected"]!.GetValue<string>()
+                .Replace("\n", Environment.NewLine, StringComparison.Ordinal);
+            string? error = null;
+            bool matched = false;
+            try
+            {
+                foreach (string patch in patches)
+                    current = legacy.ApplyPatches(current, [patch]);
+                matched = current == expected;
+                if (!matched)
+                    error = "Reader output differs from the historical expected document.";
+            }
+            catch (Exception exception)
+            {
+                error = Describe(exception);
+            }
+
+            legacyHistorical.Add(new
+            {
+                reader = "legacy",
+                fixtureFile = Path.GetFileName(historicalFixturePath),
+                name,
+                matched,
+                error
+            });
+        }
     }
 }
 
@@ -280,6 +317,7 @@ var report = new
     summary,
     compatibility,
     legacyCompatibility,
+    legacyHistorical,
     historical
 };
 Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
@@ -297,7 +335,13 @@ bool historicalFailure = historical.Any(result =>
         || !item.GetProperty("compactMatched").GetBoolean()
         || !item.GetProperty("patchByPatchMatched").GetBoolean();
 });
-return syntheticFailure || historicalFailure ? 1 : 0;
+bool legacyHistoricalFailure = legacyHistorical.Any(result =>
+{
+    JsonElement item = JsonSerializer.SerializeToElement(result);
+    return item.GetProperty("error").ValueKind != JsonValueKind.Null
+        || !item.GetProperty("matched").GetBoolean();
+});
+return syntheticFailure || historicalFailure || legacyHistoricalFailure ? 1 : 0;
 
 static string[] GenerateSequence(JsonMorphVersion version, EvaluationCase evaluationCase, bool indented)
 {
@@ -393,6 +437,24 @@ static EvaluationCase[] CreateCases(int seed)
     string large = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D4}-"));
     string repeatedBefore = JsonSerializer.Serialize(new { source = large, other = 1 });
     string repeatedAfter = JsonSerializer.Serialize(new { source = large, other = 2, copy = large, second = large });
+    string renamePayload = new string('x', 4096);
+    string modifiedRenameObjectBefore = JsonSerializer.Serialize(new
+    {
+        oldName = new { id = 1, payload = renamePayload, stable = true }
+    });
+    string modifiedRenameObjectAfter = JsonSerializer.Serialize(new
+    {
+        newName = new { id = 2, payload = renamePayload, stable = true, added = "yes" }
+    });
+    string[] modifiedRenameArray = Enumerable.Range(0, 12)
+        .Select(index => $"{index:D2}-{renamePayload}").ToArray();
+    string[] modifiedRenameArrayAfter = modifiedRenameArray.ToArray();
+    modifiedRenameArrayAfter[7] = "changed-" + renamePayload;
+    string modifiedRenameStringBefore = JsonSerializer.Serialize(new { oldName = renamePayload });
+    string modifiedRenameStringAfter = JsonSerializer.Serialize(new
+    {
+        newName = renamePayload[..2048] + "changed" + renamePayload[2055..]
+    });
     string crossMoveValue = JsonSerializer.Serialize(new
     {
         payload = new string('m', 2048),
@@ -607,6 +669,28 @@ static EvaluationCase[] CreateCases(int seed)
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
+        new("rename-modified-object", [modifiedRenameObjectBefore, modifiedRenameObjectAfter]),
+        new("rename-modified-array", [
+            JsonSerializer.Serialize(new { oldName = modifiedRenameArray }),
+            JsonSerializer.Serialize(new { newName = modifiedRenameArrayAfter })]),
+        new("rename-modified-string", [modifiedRenameStringBefore, modifiedRenameStringAfter]),
+        new("rename-modified-ambiguous", [
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["old-a"] = new { id = 1, payload = renamePayload },
+                ["old-b"] = new { id = 2, payload = renamePayload }
+            }),
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["new-a"] = new { id = 3, payload = renamePayload },
+                ["new-b"] = new { id = 4, payload = renamePayload }
+            })]),
+        new("rename-modified-unrelated", [
+            JsonSerializer.Serialize(new { oldName = new string('a', 2048) }),
+            JsonSerializer.Serialize(new { newName = new string('b', 2048) })]),
+        new("rename-modified-existing-destination", [
+            JsonSerializer.Serialize(new { oldName = new { id = 1, payload = renamePayload }, destination = new { id = 9 } }),
+            JsonSerializer.Serialize(new { destination = new { id = 2, payload = renamePayload } })]),
         new("rename-nested-escaped-duplicates", [
             JsonSerializer.Serialize(new { box = new Dictionary<string, object?> { ["old/~"] = new string('y', 512), ["duplicate"] = new string('y', 512), ["nil"] = null, [""] = "keep" }, keep = true }),
             JsonSerializer.Serialize(new { box = new Dictionary<string, object?> { ["new/~"] = new string('y', 512), ["duplicate"] = new string('y', 512), ["nil"] = null, [""] = "keep" }, keep = true })]),
