@@ -454,6 +454,29 @@ static EvaluationCase[] CreateCases(int seed)
         new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
         new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
         new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
+        new("new-copy-properties", ["{}", JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = large, ["second"] = large, ["third"] = large
+        })]),
+        new("new-copy-object", ["{}", JsonSerializer.Serialize(new
+        {
+            first = new { text = large, items = new[] { 1, 2 } },
+            second = new { text = large, items = new[] { 1, 2 } }
+        })]),
+        new("new-copy-small", ["{}", """{"first":"small","second":"small"}"""]),
+        new("new-copy-unique", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 12)
+            .ToDictionary(i => $"new-{i}", i => large + i))]),
+        new("new-copy-over-operation-limit", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 18)
+            .ToDictionary(i => $"new-{i}", i => large))]),
+        new("new-copy-array-insertions", [
+            JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") }),
+            JsonSerializer.Serialize(new { items = new[] { large, large }.Concat(Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) })]),
+        new("new-copy-source-then-array", [
+            JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") }),
+            JsonSerializer.Serialize(new Dictionary<string, object> { ["new/~source"] = large,
+                ["items"] = new[] { large, large }.Concat(Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) })]),
+        new("new-copy-unique-bounded", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 8)
+            .ToDictionary(i => $"new-{i}", i => large + i))]),
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
