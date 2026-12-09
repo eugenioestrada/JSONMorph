@@ -135,6 +135,30 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
+    public void NewTopLevelValuesCanBeCopiedAfterInsertion()
+    {
+        string text = new('x', 500);
+        string original = "{}";
+        string modified = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = new { text, numbers = new[] { 1, 2 } },
+            ["second"] = new { text, numbers = new[] { 1, 2 } },
+            ["third"] = new { text, numbers = new[] { 1, 2 } }
+        });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
+            Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
+            Assert.IsTrue(operations.Skip(1).All(op => op!["op"]!.GetValue<string>() == "cp" &&
+                op["f"]!.GetValue<string>() == "/new~1~0source"));
+            Assert.HasCount(3, operations);
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
     public void NestedSearchStopsForOversizedDocuments()
     {
         string text = new('x', 500);
@@ -143,6 +167,69 @@ public sealed class PatchSizeTests
         string patch = JsonMorph.GeneratePatch(original, modified, false);
         Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
         Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+    }
+
+    [TestMethod]
+    public void RepeatedArrayInsertionsDoNotUseUnstableArrayIndices()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") });
+        string modified = JsonSerializer.Serialize(new { items = new[] { text, text }.Concat(
+            Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void NewSourcePrecedesCopiesIntoShiftingArrayIndices()
+    {
+        string text = new('x', 500);
+        string[] oldItems = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}").ToArray();
+        string original = JsonSerializer.Serialize(new { items = oldItems });
+        string modified = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = text,
+            ["items"] = new[] { text, text }.Concat(oldItems).ToArray()
+        });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
+            Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
+            JsonNode?[] copies = operations.Where(op => op!["op"]!.GetValue<string>() == "cp").ToArray();
+            Assert.HasCount(2, copies);
+            Assert.AreEqual("/items/0", copies[0]!["p"]!.GetValue<string>());
+            Assert.AreEqual("/items/1", copies[1]!["p"]!.GetValue<string>());
+            Assert.IsTrue(copies.All(op => op!["f"]!.GetValue<string>() == "/new~1~0source"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void LaterSourceAndOverLimitPatchesDoNotProduceNewSourceCopies()
+    {
+        string text = new('x', 500);
+        string[] oldItems = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}").ToArray();
+        string original = JsonSerializer.Serialize(new { items = oldItems });
+        string laterSource = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["items"] = new[] { text, text }.Concat(oldItems).ToArray(),
+            ["source"] = text
+        });
+        string manyProperties = JsonSerializer.Serialize(Enumerable.Range(0, 9)
+            .ToDictionary(i => $"new-{i}", _ => text));
+        foreach (bool indented in new[] { false, true })
+        foreach ((string before, string after) in new[] { (original, laterSource), ("{}", manyProperties) })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
+        }
     }
 
     [TestMethod]
@@ -212,6 +299,49 @@ public sealed class PatchSizeTests
             var options = new JsonSerializerOptions { WriteIndented = indented };
             Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(replacement.ToJsonString(options)));
             Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(singleDiff.ToJsonString(options)));
+        }
+    }
+
+    [TestMethod]
+    public void MultipleSeparatedEditsUseSmallerSurrogateSafeDiffs()
+    {
+        string[] regions = Enumerable.Range(0, 3)
+            .Select(region => string.Concat(Enumerable.Range(0, 120).Select(i => $"r{region}-{i:D3}-😀-\\-\";"))).ToArray();
+        string before = "old-😀" + regions[0] + "remove-this" + regions[1] + "old-middle" + regions[2] + "old-end";
+        string after = "new-😁-long" + regions[0] + regions[1] + "new" + regions[2] + "new-end";
+
+        foreach ((string from, string to) in new[] { (before, after), (after, before) })
+        foreach (bool indented in new[] { false, true })
+        {
+            string original = JsonSerializer.Serialize(from);
+            string modified = JsonSerializer.Serialize(to);
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.HasCount(4, operations);
+            string current = original;
+            int previousStart = int.MaxValue;
+            foreach (JsonNode? operation in operations)
+            {
+                Assert.AreEqual("td", operation!["op"]!.GetValue<string>());
+                string text = JsonNode.Parse(current)!.GetValue<string>();
+                int start = operation["v"]!["s"]!.GetValue<int>();
+                int end = start + operation["v"]!["dl"]!.GetValue<int>();
+                Assert.IsLessThan(previousStart, start);
+                Assert.IsFalse(start > 0 && start < text.Length && char.IsHighSurrogate(text[start - 1]) && char.IsLowSurrogate(text[start]));
+                Assert.IsFalse(end > 0 && end < text.Length && char.IsHighSurrogate(text[end - 1]) && char.IsLowSurrogate(text[end]));
+                current = JsonMorph.ApplyPatch(current, new JsonArray(operation.DeepClone()).ToJsonString(), false);
+                previousStart = start;
+            }
+            Assert.AreEqual(to, JsonNode.Parse(current)!.GetValue<string>());
+
+            var options = new JsonSerializerOptions { WriteIndented = indented };
+            var replace = new JsonArray(new JsonObject { ["op"] = "rp", ["p"] = "", ["v"] = to });
+            var single = new JsonArray(new JsonObject
+            {
+                ["op"] = "td", ["p"] = "", ["v"] = new JsonObject { ["s"] = 0, ["dl"] = from.Length, ["it"] = to }
+            });
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(replace.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(single.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
         }
     }
 
