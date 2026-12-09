@@ -5,57 +5,427 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-if (args.Length != 1)
+const int Seed = 20261209;
+const int Warmups = 2;
+const int Iterations = 7;
+
+if (args.Length is < 2 or > 3)
 {
-    Console.Error.WriteLine("Usage: PatchBenchmarks <absolute path to JSONMorph.dll>");
+    Console.Error.WriteLine("Usage: PatchBenchmarks <baseline JSONMorph.dll> <candidate JSONMorph.dll> [historical fixture JSON]");
     return 1;
 }
 
-Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[0]));
-Type type = assembly.GetType("JSONMorph.JsonMorph", throwOnError: true)!;
-var generate = type.GetMethod("GeneratePatch", [typeof(string), typeof(string), typeof(bool)])!
-    .CreateDelegate<Func<string, string, bool, string>>();
-var apply = type.GetMethod("ApplyPatch", [typeof(string), typeof(string), typeof(bool)])!
-    .CreateDelegate<Func<string, string, bool, string>>();
-
-string[] values = Enumerable.Range(0, 20).Select(i => $"{i:D2}-{new string('x', 80)}").ToArray();
-string rotated = JsonSerializer.Serialize(values.Skip(1).Append(values[0]));
-string repeated = new('c', 120);
-string objectsBefore = """[{"id":1,"body":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":2,"body":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]""";
-string objectsAfter = """[{"body":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":2},{"body":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","id":1}]""";
-string Wide(int size, bool changed) => JsonSerializer.Serialize(
-    Enumerable.Range(0, size).ToDictionary(i => $"k{i}", i => changed && i == 0 ? 1 : 0));
-var cases = new (string Name, string Before, string After)[]
+string fixturePath = args.Length == 3
+    ? Path.GetFullPath(args[2])
+    : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "UnitTests", "Fixtures"));
+string[] fixturePaths = Directory.Exists(fixturePath)
+    ? Directory.GetFiles(fixturePath, "historical-*.json").Order(StringComparer.Ordinal).ToArray()
+    : File.Exists(fixturePath) ? [fixturePath] : [];
+if (fixturePaths.Length == 0)
 {
-    ("small-object", """{"a":0,"b":0}""", """{"a":1,"b":0}"""),
-    ("wide-4000", Wide(4000, false), Wide(4000, true)),
-    ("wide-16000", Wide(16000, false), Wide(16000, true)),
-    ("rotation", JsonSerializer.Serialize(values), rotated),
-    ("copy-opportunity", JsonSerializer.Serialize(new { source = repeated }), JsonSerializer.Serialize(new { source = repeated, copy = repeated })),
-    ("structural-order", objectsBefore, objectsAfter),
-    ("append-20000", JsonSerializer.Serialize(new int[20000]), JsonSerializer.Serialize(new int[20000].Append(1)))
-};
+    Console.Error.WriteLine($"Historical fixture file not found: {fixturePath}");
+    return 1;
+}
 
-Console.WriteLine("case,format,bytes,median-ms,allocated-bytes");
-foreach ((string name, string before, string after) in cases)
+using var baseline = new JsonMorphVersion("baseline", args[0]);
+using var candidate = new JsonMorphVersion("candidate", args[1]);
+JsonMorphVersion[] versions = [baseline, candidate];
+EvaluationCase[] cases = CreateCases(Seed);
+var measurements = new List<Measurement>();
+var generatedPatches = new Dictionary<(string Version, string Case, bool Indented), string[]>();
+
+foreach (JsonMorphVersion version in versions)
+foreach (EvaluationCase evaluationCase in cases)
 foreach (bool indented in new[] { false, true })
 {
-    string patch = generate(before, after, indented);
-    if (!JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(apply(before, patch, false))))
-        throw new InvalidOperationException($"Round-trip failed: {name}");
-    for (int i = 0; i < 2; i++) generate(before, after, indented);
-    var elapsed = new double[5];
-    var allocated = new long[5];
-    for (int i = 0; i < elapsed.Length; i++)
+    string[]? patches = null;
+    string? generationError = null;
+    try
     {
-        long startBytes = GC.GetAllocatedBytesForCurrentThread();
-        long start = Stopwatch.GetTimestamp();
-        generate(before, after, indented);
-        elapsed[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        allocated[i] = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+        patches = GenerateSequence(version, evaluationCase, indented);
+        generatedPatches.Add((version.Label, evaluationCase.Name, indented), patches);
     }
-    Array.Sort(elapsed);
-    Array.Sort(allocated);
-    Console.WriteLine(FormattableString.Invariant($"{name},{(indented ? "indented" : "compact")},{Encoding.UTF8.GetByteCount(patch)},{elapsed[2]:F3},{allocated[2]}"));
+    catch (Exception exception)
+    {
+        generationError = Describe(exception);
+    }
+
+    bool? roundTrip = null;
+    string? applyError = null;
+    if (patches is not null)
+    {
+        try
+        {
+            string result = version.ApplyPatches(evaluationCase.Before, patches, indented);
+            roundTrip = JsonNode.DeepEquals(JsonNode.Parse(evaluationCase.After), JsonNode.Parse(result));
+            if (roundTrip == false)
+                applyError = "Applied output differs from the intended document.";
+        }
+        catch (Exception exception)
+        {
+            applyError = Describe(exception);
+        }
+    }
+
+    double? generateMedianMs = null;
+    long? generateMedianAllocatedBytes = null;
+    string? generateMeasureError = null;
+    if (patches is not null)
+    {
+        try
+        {
+            (generateMedianMs, generateMedianAllocatedBytes) =
+                Measure(() => GenerateSequence(version, evaluationCase, indented));
+        }
+        catch (Exception exception)
+        {
+            generateMeasureError = Describe(exception);
+        }
+    }
+
+    double? applyMedianMs = null;
+    long? applyMedianAllocatedBytes = null;
+    string? applyMeasureError = null;
+    if (patches is not null)
+    {
+        try
+        {
+            (applyMedianMs, applyMedianAllocatedBytes) =
+                Measure(() => version.ApplyPatches(evaluationCase.Before, patches, indented));
+        }
+        catch (Exception exception)
+        {
+            applyMeasureError = Describe(exception);
+        }
+    }
+
+    measurements.Add(new Measurement(
+        version.Label,
+        evaluationCase.Name,
+        indented ? "indented" : "compact",
+        patches?.Sum(patch => Encoding.UTF8.GetByteCount(patch)),
+        Encoding.UTF8.GetByteCount(evaluationCase.After),
+        patches?.Length,
+        roundTrip,
+        generateMedianMs,
+        generateMedianAllocatedBytes,
+        applyMedianMs,
+        applyMedianAllocatedBytes,
+        generationError,
+        applyError,
+        generateMeasureError,
+        applyMeasureError));
 }
-return 0;
+
+var compatibility = new List<object>();
+foreach (EvaluationCase evaluationCase in cases)
+foreach (bool indented in new[] { false, true })
+foreach (JsonMorphVersion producer in versions)
+foreach (JsonMorphVersion reader in versions)
+{
+    string? error = null;
+    bool compatible = false;
+    if (generatedPatches.TryGetValue((producer.Label, evaluationCase.Name, indented), out string[]? patches))
+    {
+        try
+        {
+            string result = reader.ApplyPatches(evaluationCase.Before, patches, writeIndented: false);
+            compatible = JsonNode.DeepEquals(JsonNode.Parse(evaluationCase.After), JsonNode.Parse(result));
+            if (!compatible)
+                error = "Reader output differs from the intended document.";
+        }
+        catch (Exception exception)
+        {
+            error = Describe(exception);
+        }
+    }
+    else
+    {
+        error = "Producer did not generate a patch sequence.";
+    }
+
+    compatibility.Add(new
+    {
+        producer = producer.Label,
+        reader = reader.Label,
+        @case = evaluationCase.Name,
+        format = indented ? "indented" : "compact",
+        appliedToIntendedDocument = compatible,
+        error
+    });
+}
+
+var historical = new List<object>();
+foreach (JsonMorphVersion reader in versions)
+{
+    foreach (string historicalFixturePath in fixturePaths)
+    {
+        JsonArray fixtures = JsonNode.Parse(File.ReadAllText(historicalFixturePath))!.AsArray();
+        foreach (JsonObject fixture in fixtures.Cast<JsonObject>())
+        {
+            string name = fixture["name"]!.GetValue<string>();
+            string baseJson = fixture["base"]!.GetValue<string>();
+            string[] patches = fixture["patches"]!.AsArray().Select(patch => patch!.GetValue<string>()).ToArray();
+            string expectedIndented = fixture["expected"]!.GetValue<string>()
+                .Replace("\n", Environment.NewLine, StringComparison.Ordinal);
+            string expectedCompact = fixture["expectedCompact"]!.GetValue<string>();
+            bool indentedMatched = false;
+            bool compactMatched = false;
+            bool patchByPatchMatched = false;
+            string? error = null;
+            try
+            {
+                indentedMatched = reader.ApplyPatches(baseJson, patches, writeIndented: true) == expectedIndented;
+                compactMatched = reader.ApplyPatches(baseJson, patches, writeIndented: false) == expectedCompact;
+                string replayed = baseJson;
+                foreach (string patch in patches)
+                    replayed = reader.ApplyPatch(replayed, patch, writeIndented: false);
+                patchByPatchMatched = replayed == expectedCompact;
+            }
+            catch (Exception exception)
+            {
+                error = Describe(exception);
+            }
+
+            historical.Add(new
+            {
+                reader = reader.Label,
+                fixtureFile = Path.GetFileName(historicalFixturePath),
+                name,
+                reachesIntendedDocument = fixture["reachesIntendedDocument"]?.GetValue<bool>(),
+                indentedMatched,
+                compactMatched,
+                patchByPatchMatched,
+                error
+            });
+        }
+    }
+}
+
+var summary = new List<object>();
+foreach (string format in new[] { "compact", "indented" })
+{
+    Measurement[] baselineRows = measurements.Where(row => row.Version == baseline.Label && row.Format == format).ToArray();
+    Measurement[] candidateRows = measurements.Where(row => row.Version == candidate.Label && row.Format == format).ToArray();
+    summary.Add(Summarize(baseline.Label, format, baselineRows));
+    summary.Add(Summarize(candidate.Label, format, candidateRows));
+
+    var baselineSizes = baselineRows.Where(row => row.PatchBytes.HasValue)
+        .ToDictionary(row => row.Case, row => row.PatchBytes!.Value, StringComparer.Ordinal);
+    var candidateSizes = candidateRows.Where(row => row.PatchBytes.HasValue)
+        .Where(row => baselineSizes.ContainsKey(row.Case)).ToArray();
+    summary.Add(new
+    {
+        comparison = $"{candidate.Label} vs {baseline.Label}",
+        format,
+        comparableCases = candidateSizes.Length,
+        sizeRegressions = candidateSizes.Count(row => row.PatchBytes!.Value > baselineSizes[row.Case]),
+        sizeImprovements = candidateSizes.Count(row => row.PatchBytes!.Value < baselineSizes[row.Case]),
+        unchangedSizes = candidateSizes.Count(row => row.PatchBytes!.Value == baselineSizes[row.Case])
+    });
+}
+
+var report = new
+{
+    seed = Seed,
+    runtime = Environment.Version.ToString(),
+    framework = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+    operatingSystem = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+    baselineAssembly = baseline.AssemblyPath,
+    candidateAssembly = candidate.AssemblyPath,
+    iterations = Iterations,
+    warmups = Warmups,
+    memoryMethod = "GC.GetAllocatedBytesForCurrentThread; per-operation managed allocations, not peak memory",
+    documentReference = "UTF-8 byte length of the final full JSON document",
+    historicalFixtureFiles = fixturePaths.Select(Path.GetFileName).ToArray(),
+    measurements,
+    summary,
+    compatibility,
+    historical
+};
+Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+
+bool syntheticFailure = measurements.Any(row => row.GenerationError is not null
+    || row.ApplyError is not null
+    || row.GenerateMeasureError is not null
+    || row.ApplyMeasureError is not null
+    || row.RoundTrip != true);
+bool historicalFailure = historical.Any(result =>
+{
+    JsonElement item = JsonSerializer.SerializeToElement(result);
+    return item.GetProperty("error").ValueKind != JsonValueKind.Null
+        || !item.GetProperty("indentedMatched").GetBoolean()
+        || !item.GetProperty("compactMatched").GetBoolean()
+        || !item.GetProperty("patchByPatchMatched").GetBoolean();
+});
+return syntheticFailure || historicalFailure ? 1 : 0;
+
+static string[] GenerateSequence(JsonMorphVersion version, EvaluationCase evaluationCase, bool indented)
+{
+    string[] patches = new string[evaluationCase.Documents.Length - 1];
+    for (int i = 0; i < patches.Length; i++)
+        patches[i] = version.GeneratePatch(evaluationCase.Documents[i], evaluationCase.Documents[i + 1], indented);
+    return patches;
+}
+
+static (double MedianMilliseconds, long MedianAllocatedBytes) Measure(Action action)
+{
+    for (int i = 0; i < Warmups; i++)
+        action();
+
+    var times = new double[Iterations];
+    var allocations = new long[Iterations];
+    for (int i = 0; i < Iterations; i++)
+    {
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
+        action();
+        times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        allocations[i] = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+    }
+    Array.Sort(times);
+    Array.Sort(allocations);
+    return (times[Iterations / 2], allocations[Iterations / 2]);
+}
+
+static object Summarize(string version, string format, Measurement[] rows)
+{
+    Measurement[] successful = rows.Where(row => row.PatchBytes.HasValue).ToArray();
+    long totalPatchBytes = successful.Sum(row => row.PatchBytes!.Value);
+    long totalDocumentBytes = successful.Sum(row => row.DocumentBytes);
+    long[] caseSizes = successful.Select(row => (long)row.PatchBytes!.Value).Order().ToArray();
+    return new
+    {
+        version,
+        format,
+        generatedCases = successful.Length,
+        roundTripsPassed = successful.Count(row => row.RoundTrip == true),
+        totalPatchBytes,
+        totalFinalDocumentBytes = totalDocumentBytes,
+        totalSavingsPercent = totalDocumentBytes == 0 ? (double?)null : 100d * (1d - (double)totalPatchBytes / totalDocumentBytes),
+        medianPatchBytes = caseSizes.Length == 0
+            ? (double?)null
+            : caseSizes.Length % 2 == 0
+                ? (caseSizes[caseSizes.Length / 2 - 1] + caseSizes[caseSizes.Length / 2]) / 2d
+                : caseSizes[caseSizes.Length / 2],
+        generationFailures = rows.Count(row => row.GenerationError is not null),
+        roundTripFailures = rows.Count(row => row.RoundTrip == false)
+    };
+}
+
+static string Describe(Exception exception)
+{
+    Exception actual = exception is TargetInvocationException invocation
+        && invocation.InnerException is Exception inner
+        ? inner
+        : exception;
+    return $"{actual.GetType().Name}: {actual.Message}";
+}
+
+static EvaluationCase[] CreateCases(int seed)
+{
+    var random = new Random(seed);
+    string wideBefore = JsonSerializer.Serialize(Enumerable.Range(0, 96)
+        .ToDictionary(index => $"field-{index:D3}", index => $"value-{random.Next(10_000):D4}"));
+    var wideAfterObject = JsonNode.Parse(wideBefore)!.AsObject();
+    wideAfterObject["field-047"] = "changed";
+
+    string[] repeatedValues = Enumerable.Range(0, 24)
+        .Select(index => index % 5 == 0 ? "duplicate-value" : $"item-{index:D2}-{random.Next(10_000):D4}")
+        .ToArray();
+    string arrayBefore = JsonSerializer.Serialize(new { items = repeatedValues });
+    string arrayAfter = JsonSerializer.Serialize(new
+    {
+        items = repeatedValues.Skip(8).Take(8).Concat(new[] { "inserted-α", repeatedValues[3] })
+            .Concat(repeatedValues.Take(8)).ToArray()
+    });
+
+    string deepBefore = """{"root":{"branch":{"section":{"leaf":{"value":1,"keep":"same"}}}}}""";
+    string deepAfter = """{"root":{"branch":{"section":{"leaf":{"value":2,"keep":"same"}}}}}""";
+    string unicodeBefore = """{"title":"café 😀","path":"a/b~c","text":"mañana"}""";
+    string unicodeAfter = """{"title":"😀 café","path":"a/b~c","text":"mañana — 日本語"}""";
+    string sparseBefore = """{"users":[{"id":1,"name":"Ada","roles":["admin","editor"]},{"id":2,"name":"Lin","roles":["reader"]}],"active":true}""";
+    string sparseAfter = """{"users":[{"id":1,"name":"Ada","roles":["admin","editor"]},{"id":2,"name":"Lin Q.","roles":["reader","reviewer"]}],"active":true}""";
+
+    string sequenceStart = """{"account":{"name":"A","flags":[]},"events":["same","same","old"]}""";
+    string sequenceMiddle = """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""";
+    string sequenceEnd = """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}""";
+
+    return
+    [
+        new("small-nested", ["""{"a":{"b":0},"keep":true}""", """{"a":{"b":1},"keep":true}"""]),
+        new("wide-sparse-96", [wideBefore, wideAfterObject.ToJsonString()]),
+        new("deep-nested", [deepBefore, deepAfter]),
+        new("array-move-insert-duplicates", [arrayBefore, arrayAfter]),
+        new("unicode-and-escaped-paths", [unicodeBefore, unicodeAfter]),
+        new("sparse-nested-edits", [sparseBefore, sparseAfter]),
+        new("patch-sequence", [sequenceStart, sequenceMiddle, sequenceEnd]),
+        new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""])
+    ];
+}
+
+sealed record EvaluationCase(string Name, string[] Documents)
+{
+    public string Before => Documents[0];
+    public string After => Documents[^1];
+}
+
+sealed record Measurement(
+    string Version,
+    string Case,
+    string Format,
+    int? PatchBytes,
+    int DocumentBytes,
+    int? PatchCount,
+    bool? RoundTrip,
+    double? GenerateMedianMs,
+    long? GenerateMedianAllocatedBytes,
+    double? ApplyMedianMs,
+    long? ApplyMedianAllocatedBytes,
+    string? GenerationError,
+    string? ApplyError,
+    string? GenerateMeasureError,
+    string? ApplyMeasureError);
+
+sealed class JsonMorphVersion : IDisposable
+{
+    private readonly IsolatedAssemblyLoadContext _loadContext;
+    private readonly Func<string, string, bool, string> _generate;
+    private readonly Func<string, string, bool, string> _apply;
+    private readonly Func<string, IEnumerable<string>, bool, string> _applyPatches;
+
+    public JsonMorphVersion(string label, string assemblyPath)
+    {
+        Label = label;
+        AssemblyPath = Path.GetFullPath(assemblyPath);
+        if (!File.Exists(AssemblyPath))
+            throw new FileNotFoundException($"Could not find {label} assembly.", AssemblyPath);
+        _loadContext = new IsolatedAssemblyLoadContext(label);
+        Assembly assembly = _loadContext.LoadFromAssemblyPath(AssemblyPath);
+        Type type = assembly.GetType("JSONMorph.JsonMorph", throwOnError: true)!;
+        _generate = type.GetMethod("GeneratePatch", [typeof(string), typeof(string), typeof(bool)])!
+            .CreateDelegate<Func<string, string, bool, string>>();
+        _apply = type.GetMethod("ApplyPatch", [typeof(string), typeof(string), typeof(bool)])!
+            .CreateDelegate<Func<string, string, bool, string>>();
+        _applyPatches = type.GetMethod("ApplyPatches", [typeof(string), typeof(IEnumerable<string>), typeof(bool)])!
+            .CreateDelegate<Func<string, IEnumerable<string>, bool, string>>();
+    }
+
+    public string Label { get; }
+    public string AssemblyPath { get; }
+    public string GeneratePatch(string before, string after, bool indented) => _generate(before, after, indented);
+    public string ApplyPatch(string before, string patch, bool writeIndented) => _apply(before, patch, writeIndented);
+    public string ApplyPatches(string before, IEnumerable<string> patches, bool writeIndented) =>
+        _applyPatches(before, patches, writeIndented);
+
+    public void Dispose()
+    {
+        _loadContext.Unload();
+    }
+}
+
+sealed class IsolatedAssemblyLoadContext(string name) : AssemblyLoadContext(name, isCollectible: true)
+{
+    protected override Assembly? Load(AssemblyName assemblyName) => null;
+}
