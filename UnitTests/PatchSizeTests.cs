@@ -117,4 +117,32 @@ public sealed class PatchSizeTests
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(original), JsonNode.Parse(JsonMorph.ApplyPatch(modified, reverse, modified))));
         }
     }
+
+    [TestMethod]
+    public void MultiPatchSequenceRoundTripsNestedChangesAndDuplicateArrayValues()
+    {
+        string[] documents =
+        [
+            """{"account":{"name":"A","flags":[]},"events":["same","same","old"]}""",
+            """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""",
+            """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}"""
+        ];
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string[] patches = Enumerable.Range(0, documents.Length - 1)
+                .Select(index => JsonMorph.GeneratePatch(documents[index], documents[index + 1], indented))
+                .ToArray();
+
+            Assert.HasCount(2, patches);
+            Assert.IsTrue(JsonNode.DeepEquals(
+                JsonNode.Parse(documents[^1]),
+                JsonNode.Parse(JsonMorph.ApplyPatches(documents[0], patches, indented))));
+
+            string replayed = documents[0];
+            foreach (string patch in patches)
+                replayed = JsonMorph.ApplyPatch(replayed, patch, writeIndented: false);
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(documents[^1]), JsonNode.Parse(replayed)));
+        }
+    }
 }

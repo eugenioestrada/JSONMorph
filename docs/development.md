@@ -21,7 +21,7 @@ Use `-c Release` when preparing builds for publication.
 dotnet test JSONMorph.sln
 ```
 
-For the patch-size fixtures and UTF-8 byte measurements, run:
+For patch-size fixtures and UTF-8 byte measurements, run:
 
 ```pwsh
 dotnet test UnitTests\UnitTests.csproj --filter FullyQualifiedName~PatchSizeTests --logger "console;verbosity=detailed"
@@ -29,31 +29,24 @@ dotnet test UnitTests\UnitTests.csproj --filter FullyQualifiedName~PatchSizeTest
 
 ### Comparing generator versions
 
-Build each revision in an isolated worktree using `dotnet build JSONMorph\JSONMorph.csproj -c Release`, preserving its DLL and the exact commit or diff used. Build `benchmarks\PatchBenchmarks\PatchBenchmarks.csproj` in Release, then run its executable separately against each absolute DLL path:
+Build both revisions in isolated worktrees and preserve each Release DLL with its exact commit and working-tree diff. Build the harness once, then pass both absolute assembly paths to one process:
 
 ```pwsh
+dotnet build JSONMorph\JSONMorph.csproj -c Release
 dotnet build benchmarks\PatchBenchmarks\PatchBenchmarks.csproj -c Release
-dotnet benchmarks\PatchBenchmarks\bin\Release\net10.0\PatchBenchmarks.dll C:\path\to\old\JSONMorph.dll
-dotnet benchmarks\PatchBenchmarks\bin\Release\net10.0\PatchBenchmarks.dll C:\path\to\new\JSONMorph.dll
+dotnet benchmarks\PatchBenchmarks\bin\Release\net10.0\PatchBenchmarks.dll `
+  C:\path\to\baseline\JSONMorph.dll C:\path\to\candidate\JSONMorph.dll
 ```
 
-Each process checks round-trip, warms up twice and reports UTF-8 bytes and medians of five timings and per-thread allocations, for both formatting modes. Run on the same runtime and machine, record SDK, runtime, commits and working-tree changes; timing is sensitive to JIT, GC and load. Allocated bytes are not peak memory. Repeat runs and include production-representative, non-sensitive fixtures before drawing conclusions. This harness evaluates a fixed small corpus, not compatibility with other readers.
+The harness loads each assembly in an isolated context and emits a JSON report containing both assembly paths and the runtime. Its deterministic, synthetic corpus is generated from seed `20261209`; it includes sparse edits in wide and nested documents, array moves/insertions with duplicate values, escaped paths, Unicode, whole-document replacement, and a multi-patch sequence. For each case and compact/indented output it records UTF-8 patch and final-document bytes, round-trip outcome, and median generation/application time and per-thread managed allocations (two warmups, seven measured iterations). Summaries report total bytes, savings relative to final-document snapshots, median patch size, and candidate size regressions/improvements against the baseline. This corpus is a reproducible smoke benchmark, not representative production data or an acceptance threshold.
 
-For updates, retain immutable historical base/patch/expected-result fixtures and replay them using the new reader, including legacy array-property adds, `ld` moves in both directions, nulls, escaped paths and sequential patches. Test newly generated patches separately with each actual older reader version whose compatibility is promised. Check exact and diverged bases using `expectedBaseJson`, including unrelated edits and duplicate property names. Deploy readers before writers; retain original bases and patches, and validate rollback against newly persisted patches. The in-memory base check is not an atomic storage write: use a transaction, ETag or compare-and-swap when persisting. Never retry a base conflict without the guard.
+The report also applies each generator's new patches with both supplied readers. These checks cover only the exact baseline and candidate DLLs provided; they do not establish compatibility with any other historical version. A failed cross-reader check is reported as a compatibility result rather than hidden or treated as a harness failure. Historical fixtures are independently replayed by both readers, both formatting modes are checked against exact expected output, and multi-patch fixtures are replayed one patch at a time. Historical fixtures marked as not reaching their intended document remain replay requirements: the report records that metadata and checks the historical expected output instead of rewriting or rejecting the old patch.
 
-### Example measurements
+By default, the harness replays both historical fixture files in `UnitTests\Fixtures`; an alternate fixture file path can be supplied as a third argument. A generated-patch round-trip failure or historical replay mismatch returns exit code 1. Cross-reader incompatibility is visible in the report but does not impose a compatibility policy. The corpus contains only synthetic data.
 
-On Windows, .NET runtime 10.0.15, Release, comparing the worktree immediately before these additional changes with the updated worktree in separate processes (one run, median of five), compact output:
+Run the harness on the same machine and .NET runtime when comparing versions. Timings are sensitive to JIT, GC and system load; repeat runs and report the runtime and commits with results. Allocation counts are managed bytes allocated on the current thread, not peak memory or total process memory. The harness does not estimate peak memory and cannot substitute for application-specific profiling. Preserve any extra non-sensitive fixtures and record their provenance rather than presenting synthetic data as production data.
 
-| Case | Bytes before → after | Median ms before → after | Allocated bytes before → after |
-|---|---:|---:|---:|
-| Wide object, 4,000 properties | 29 → 29 | 34.044 → 6.136 | 2,551,424 → 2,956,504 |
-| Wide object, 16,000 properties | 29 → 29 | 213.248 → 17.695 | 10,825,776 → 12,596,640 |
-| Rotate 20 long strings | 317 → 32 | 0.102 → 0.247 | 244,976 → 236,712 |
-| Reordered object properties | 128 → 31 | 0.017 → 0.047 | 34,816 → 36,672 |
-| Copy opportunity | 151 → 151 | 0.006 → 0.013 | 9,560 → 9,560 |
-
-These are illustrative local results, not guarantees. Object indexing uses extra memory, and evaluating a forward move costs time. No general structural fingerprint or generated `cp` was added: their overhead and behavior on divergent bases have not been justified by a representative corpus. The structural-order fixture improved because the bounded single-move candidate compares actual values, not because a new fingerprint was introduced.
+For release decisions, separately test newly generated patches against every actual older reader version whose compatibility is promised. Keep immutable historical base/patch/expected-result fixtures, including known failures; cover exact and diverged bases using `expectedBaseJson`, unrelated edits and duplicate property names. Deploy readers before writers; retain original bases and patches, and validate rollback against newly persisted patches. The in-memory base check is not an atomic storage write: use a transaction, ETag or compare-and-swap when persisting. Never retry a base conflict without the guard.
 
 Consider running tests under multiple cultures when touching serialization logic:
 
@@ -84,5 +77,3 @@ dotnet test JSONMorph.sln
 - Run `dotnet pack -c Release JSONMorph/JSONMorph.csproj`.
 - Inspect the generated `.nupkg` with a tool like `nuget.exe` or `dotnet nuget`.
 - Publish the package using `dotnet nuget push` to the configured feed.
-
-
