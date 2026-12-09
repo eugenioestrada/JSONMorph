@@ -1143,8 +1143,43 @@ public static class JsonMorph
         int textDiffSize = CalculatePatchSize(new[] { textDiffOperation }, writeIndented);
         int replaceSize = CalculatePatchSize(new[] { replaceOperation }, writeIndented);
         List<JsonObject>? split = TrySplitTextDiff(path, original, modified, prefixLength, suffixLength);
-        if (split is not null && CalculatePatchSize(split, writeIndented) < Math.Min(textDiffSize, replaceSize))
+        int splitSize = split is null ? int.MaxValue : CalculatePatchSize(split, writeIndented);
+        if (split is not null && splitSize < Math.Min(textDiffSize, replaceSize))
         {
+            const int maxOperations = 4;
+            while (split.Count < maxOperations)
+            {
+                List<JsonObject>? best = null;
+                int bestSize = splitSize;
+                for (int i = 0; i < split.Count; i++)
+                {
+                    JsonObject payload = split[i][ValuePropertyName]!.AsObject();
+                    int start = payload[TextDiffStartPropertyName]!.GetValue<int>();
+                    int length = payload[TextDiffDeleteLengthPropertyName]!.GetValue<int>();
+                    string insertion = payload[TextDiffInsertTextPropertyName]!.GetValue<string>();
+                    if (length < 192 || insertion.Length < 192)
+                        continue;
+                    List<JsonObject>? nested = TrySplitTextDiff(path, original.Substring(start, length), insertion, 0, 0);
+                    if (nested is null)
+                        continue;
+                    foreach (JsonObject operation in nested)
+                        operation[ValuePropertyName]![TextDiffStartPropertyName] =
+                            operation[ValuePropertyName]![TextDiffStartPropertyName]!.GetValue<int>() + start;
+                    var candidate = new List<JsonObject>(split);
+                    candidate.RemoveAt(i);
+                    candidate.InsertRange(i, nested);
+                    int size = CalculatePatchSize(candidate, writeIndented);
+                    if (size < bestSize)
+                    {
+                        best = candidate;
+                        bestSize = size;
+                    }
+                }
+                if (best is null)
+                    break;
+                split = best;
+                splitSize = bestSize;
+            }
             foreach (JsonObject operation in split)
                 operations.Add(operation);
         }
