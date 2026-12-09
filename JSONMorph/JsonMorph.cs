@@ -494,7 +494,11 @@ public static class JsonMorph
         }
 
         if (moves.Count == 0)
+        {
+            if (added.Count == 1 && removed.Count == 1)
+                TryApplyModifiedRename(added[0], removed[0], operations, path, writeIndented);
             return;
+        }
 
         var candidate = new List<JsonObject>(operations.Count - consumedRemovals.Count);
         for (int i = 0; i < operations.Count; i++)
@@ -509,6 +513,139 @@ public static class JsonMorph
         {
             operations.Clear();
             operations.AddRange(candidate);
+        }
+    }
+
+    private static bool TryApplyModifiedRename(
+        (JsonProperty Property, int Index) added,
+        (JsonProperty Property, int Index) removed,
+        List<JsonObject> operations,
+        string path,
+        bool writeIndented)
+    {
+        JsonProperty destination = added.Property;
+        JsonProperty source = removed.Property;
+        if (destination.Name.Length == 0 || source.Name.Length == 0 ||
+            destination.Value.ValueKind == JsonValueKind.Null ||
+            source.Value.ValueKind == JsonValueKind.Null ||
+            destination.Value.ValueKind != source.Value.ValueKind ||
+            HasDuplicateProperties(destination.Value) ||
+            HasDuplicateProperties(source.Value) ||
+            !HasStableRenameSimilarity(source.Value, destination.Value))
+        {
+            return false;
+        }
+
+        string destinationPath = AppendPath(path, destination.Name);
+        JsonObject move = CreateMoveOperation(destinationPath, AppendPath(path, source.Name));
+        var edits = new List<JsonObject>();
+        if (source.Value.ValueKind == JsonValueKind.Array)
+        {
+            for (int i = 0; i < source.Value.GetArrayLength(); i++)
+            {
+                JsonElement beforeItem = source.Value[i];
+                JsonElement afterItem = destination.Value[i];
+                if (!ElementsEqual(beforeItem, afterItem))
+                {
+                    CollectDifferences(beforeItem, afterItem,
+                        AppendPath(destinationPath, i.ToString(CultureInfo.InvariantCulture)), edits, writeIndented);
+                    if (edits.Count > MaxCompositeRenameCandidates)
+                        return false;
+                }
+            }
+        }
+        else
+        {
+            CollectDifferences(source.Value, destination.Value, destinationPath, edits, writeIndented);
+        }
+
+        if (edits.Count is 0 or > MaxCompositeRenameCandidates)
+            return false;
+
+        var renameOperations = new List<JsonObject>(edits.Count + 1) { move };
+        renameOperations.AddRange(edits);
+        int renameSize = CalculatePatchSize(renameOperations, writeIndented);
+        int smallestValueBytes = Math.Min(
+            Encoding.UTF8.GetByteCount(source.Value.GetRawText()),
+            Encoding.UTF8.GetByteCount(destination.Value.GetRawText()));
+        if (renameSize == int.MaxValue || renameSize >= smallestValueBytes / 2)
+            return false;
+
+        var candidate = new List<JsonObject>(operations.Count - 1 + edits.Count);
+        for (int i = 0; i < operations.Count; i++)
+        {
+            if (i == added.Index)
+            {
+                candidate.AddRange(renameOperations);
+            }
+            else if (i != removed.Index)
+            {
+                candidate.Add(operations[i]);
+            }
+        }
+
+        if (CalculatePatchSize(candidate, writeIndented) >= CalculatePatchSize(operations, writeIndented))
+            return false;
+
+        operations.Clear();
+        operations.AddRange(candidate);
+        return true;
+    }
+
+    private static bool HasStableRenameSimilarity(JsonElement source, JsonElement destination)
+    {
+        switch (source.ValueKind)
+        {
+            case JsonValueKind.Object:
+                if (source.GetPropertyCount() > MaxRenameCandidates ||
+                    destination.GetPropertyCount() > MaxRenameCandidates)
+                    return false;
+
+                foreach (JsonProperty property in destination.EnumerateObject())
+                {
+                    if (source.TryGetProperty(property.Name, out JsonElement sourceValue) &&
+                        ElementsEqual(sourceValue, property.Value))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Array:
+                int count = source.GetArrayLength();
+                if (count > MaxReorderAnalysisLength || count != destination.GetArrayLength())
+                    return false;
+
+                int equalItems = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (ElementsEqual(source[i], destination[i]))
+                        equalItems++;
+                }
+
+                return equalItems >= (count + 1) / 2;
+
+            case JsonValueKind.String:
+                string before = source.GetString() ?? string.Empty;
+                string after = destination.GetString() ?? string.Empty;
+                int minimumLength = Math.Min(before.Length, after.Length);
+                if (minimumLength < 64)
+                    return false;
+
+                int prefix = 0;
+                while (prefix < minimumLength && before[prefix] == after[prefix])
+                    prefix++;
+
+                int suffix = 0;
+                while (suffix < minimumLength - prefix &&
+                    before[before.Length - suffix - 1] == after[after.Length - suffix - 1])
+                    suffix++;
+
+                return prefix + suffix >= (minimumLength + 1) / 2;
+
+            default:
+                return false;
         }
     }
 

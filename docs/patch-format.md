@@ -215,6 +215,8 @@ For arrays of at most 256 elements, reorder analysis also tries fixing elements 
 
 For object properties, the generator may also substitute an existing `mv` for an equal-value removal and addition when its serialized patch is smaller. It only pairs a removed property with a newly created property in the same object; existing destinations are not rename targets. Ambiguous empty names, null values, and duplicate property names are excluded, and rename analysis is bounded. This is a size optimization, not an assertion that the author intended a rename. As with other generated patches, apply it to the original base.
 
+For a changed property rename, the generator may emit `mv` followed by edits to the moved subtree instead of adding the complete new value and removing the old property. It considers only one added and one removed property at a time, requires matching JSON kinds, and rejects nulls, empty names, and duplicate property names. To keep association conservative and bounded, candidate objects can have at most 32 properties and need an unchanged same-named member; candidate arrays must have the same length (at most 256 items) with at least half their items unchanged at the same indices; candidate strings must be at least 64 characters and share at least half their shorter length as a common prefix and suffix. The recursive edit is limited to eight operations. The serialized move-and-edit patch must be less than half the smaller subtree and the full candidate must be smaller than the original add-and-remove patch. Otherwise, the generator keeps the original operations. These rules select a compact representation; they do not prove authorial intent.
+
 No operation code or application semantics changed. Persisted patches, including index-free array adds, retain their historical behavior. Newly generated patches can contain different existing operations, so an older reader can apply them only if it supports those codes and indexed paths. In particular, do not assume compatibility with a reader that predates `ld` or another emitted operation. Whole-array replacement, like other operations, is safe against a divergent base only when the caller uses the expected-base overload described above.
 
 The following comparisons use the former generator at commit `fd3fb1b` and the same JSON inputs and formatting on both versions. Values are UTF-8 bytes, not operation counts:
@@ -230,4 +232,14 @@ These are illustrative, not universal savings. Reproduce the fixtures, byte coun
 ```pwsh
 dotnet test UnitTests\UnitTests.csproj --filter FullyQualifiedName~PatchSizeTests --logger "console;verbosity=detailed"
 ```
+
+The changed-rename hypothesis was compared with baseline `ce5d88895fa7a2e41f9cd586837e2699b785be11` on .NET 10.0.16 using the deterministic benchmark corpus. The three target cases were smaller in both formats, while all other cases retained their previous patch size:
+
+| Case | Compact before → after | Indented before → after |
+| ---- | ----------------------: | -----------------------: |
+| Rename object with a small field change | 4,204 → 121 | 4,299 → 210 |
+| Rename array with one changed item | 49,289 → 106 | 49,444 → 199 |
+| Rename string with one interior edit | 4,157 → 107 | 4,210 → 200 |
+
+Across 48 synthetic cases, total patch bytes fell from 246,182 to 188,866 compact and from 267,316 to 209,972 indented; there were three size improvements and no regressions per format. In three repeated runs, the sum of per-case median generation allocations was about 3% higher overall, with target-case allocations 37–97% higher. Timings varied between runs and should not be read as a general speedup. Candidate patches round-tripped in both formats and applied to baseline and candidate readers. The optional legacy-reader run also checked all generated cases and historical fixtures against the reader built from `fd3fb1b`; compatibility applies only to that tested reader, not to every older release.
 
