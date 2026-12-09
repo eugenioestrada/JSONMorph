@@ -23,6 +23,7 @@ public static class JsonMorph
     private const string AddOperationCode = "a";
     private const string RemoveOperationCode = "rm";
     private const string TextDiffOperationCode = "td";
+    private const string TextRangeOperationCode = "h5";
     private const string MoveOperationCode = "mv";
     private const string CopyOperationCode = "cp";
     private const string ListDiffOperationCode = "ld";
@@ -62,6 +63,7 @@ public static class JsonMorph
         Add,
         Remove,
         TextDiff,
+        TextRange,
         Move,
         Copy,
         ListDiff
@@ -156,6 +158,7 @@ public static class JsonMorph
             throw new ArgumentException("Invalid JSON document.", nameof(jsonDocument));
         }
 
+        var rangeBudget = new TextRangeBudget();
         foreach (string jsonPatch in jsonPatches)
         {
             if (jsonPatch is null)
@@ -164,7 +167,7 @@ public static class JsonMorph
             }
 
             JsonArray operationsArray = ParsePatchArray(jsonPatch);
-            ApplyPatchOperations(ref root, operationsArray);
+            ApplyPatchOperations(ref root, operationsArray, rangeBudget);
         }
 
         return root?.ToJsonString(writeIndented ? SerializerOptions : null) ?? "null";
@@ -184,11 +187,12 @@ public static class JsonMorph
         return ApplyPatches(jsonDocument, (IEnumerable<string>)jsonPatches);
     }
 
-    private static void ApplyPatchOperations(ref JsonNode? root, JsonArray operationsArray)
+    private static void ApplyPatchOperations(ref JsonNode? root, JsonArray operationsArray, TextRangeBudget? rangeBudget = null)
     {
+        rangeBudget ??= new TextRangeBudget();
         foreach (PatchOperation operation in ToPatchOperations(operationsArray))
         {
-            ApplyOperation(ref root, operation);
+            ApplyOperation(ref root, operation, rangeBudget);
         }
     }
 
@@ -211,6 +215,15 @@ public static class JsonMorph
     /// <param name="writeIndented">Whether to indent the generated patch.</param>
     /// <returns>A JSON patch array.</returns>
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges: false);
+
+    /// <summary>Generates a patch, optionally allowing experimental versioned UTF-16 text ranges.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
+    /// <returns>A JSON patch array.</returns>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
@@ -218,18 +231,17 @@ public static class JsonMorph
         using JsonDocument originalDocument = ParseJsonDocument(originalJson, nameof(originalJson));
         using JsonDocument modifiedDocument = ParseJsonDocument(modifiedJson, nameof(modifiedJson));
 
-        var context = new DiffContext(true);
-        List<JsonObject> collectedOperations = GenerateOperations(originalDocument.RootElement, modifiedDocument.RootElement,
-            originalJson, modifiedJson.Length, writeIndented, context);
-        if (context.UsedInterior)
+        List<JsonObject> collectedOperations = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+            originalJson, modifiedJson.Length, writeIndented, false);
+        if (useExperimentalTextRanges)
         {
-            List<JsonObject> baseline = GenerateOperations(originalDocument.RootElement, modifiedDocument.RootElement,
-                originalJson, modifiedJson.Length, writeIndented, new DiffContext(false));
-            if (CalculatePatchSize(collectedOperations, writeIndented) >= CalculatePatchSize(baseline, writeIndented) ||
-                !TryReplayGeneratedPlan(originalJson, baseline, out string? expected) ||
-                !TryReplayGeneratedPlan(originalJson, collectedOperations, out string? actual) ||
-                !string.Equals(expected, actual, StringComparison.Ordinal))
-                collectedOperations = baseline;
+            List<JsonObject> candidate = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+                originalJson, modifiedJson.Length, writeIndented, true);
+            if (CalculatePatchSize(candidate, writeIndented) < CalculatePatchSize(collectedOperations, writeIndented) &&
+                TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
+                TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
+                string.Equals(expected, actual, StringComparison.Ordinal))
+                collectedOperations = candidate;
         }
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
@@ -245,9 +257,30 @@ public static class JsonMorph
         return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
     }
 
-    private sealed class DiffContext(bool enableInterior)
+    private static List<JsonObject> GenerateBestOperations(JsonElement original, JsonElement modified,
+        string originalJson, int modifiedLength, bool writeIndented, bool enableTextRanges)
+    {
+        var context = new DiffContext(true, enableTextRanges);
+        List<JsonObject> collectedOperations = GenerateOperations(original, modified,
+            originalJson, modifiedLength, writeIndented, context);
+        if (context.UsedInterior)
+        {
+            List<JsonObject> baseline = GenerateOperations(original, modified,
+                originalJson, modifiedLength, writeIndented, new DiffContext(false, enableTextRanges, context.RangeGenerationBudget));
+            if (CalculatePatchSize(collectedOperations, writeIndented) >= CalculatePatchSize(baseline, writeIndented) ||
+                !TryReplayGeneratedPlan(originalJson, baseline, out string? expected) ||
+                !TryReplayGeneratedPlan(originalJson, collectedOperations, out string? actual) ||
+                !string.Equals(expected, actual, StringComparison.Ordinal))
+                collectedOperations = baseline;
+        }
+        return collectedOperations;
+    }
+
+    private sealed class DiffContext(bool enableInterior, bool enableTextRanges = false, TextRangeBudget? rangeGenerationBudget = null)
     {
         public bool EnableInterior { get; } = enableInterior;
+        public bool EnableTextRanges { get; } = enableTextRanges;
+        public TextRangeBudget RangeGenerationBudget { get; } = rangeGenerationBudget ?? new TextRangeBudget();
         public bool UsedInterior { get; set; }
     }
 
@@ -718,7 +751,20 @@ public static class JsonMorph
             original.Value.ValueKind == JsonValueKind.String &&
             modified.Value.ValueKind == JsonValueKind.String)
         {
-            AppendTextDiffOperations(path, original.Value.GetString() ?? string.Empty, modified.Value.GetString() ?? string.Empty, operations, writeIndented);
+            string before = original.Value.GetString() ?? string.Empty;
+            string after = modified.Value.GetString() ?? string.Empty;
+            if (!context.EnableTextRanges)
+            {
+                AppendTextDiffOperations(path, before, after, operations, writeIndented);
+                return;
+            }
+            var textOperations = new List<JsonObject>();
+            AppendTextDiffOperations(path, before, after, textOperations, writeIndented);
+            JsonObject? range = TextRanges.TryGenerate(path, before, after, context.RangeGenerationBudget);
+            if (range is not null && CalculatePatchSize(new[] { range }, writeIndented) < CalculatePatchSize(textOperations, writeIndented))
+                operations.Add(range);
+            else
+                operations.AddRange(textOperations);
             return;
         }
 
@@ -2346,13 +2392,14 @@ public static class JsonMorph
             AddOperationCode => PatchOperationKind.Add,
             RemoveOperationCode => PatchOperationKind.Remove,
             TextDiffOperationCode => PatchOperationKind.TextDiff,
+            TextRangeOperationCode => PatchOperationKind.TextRange,
             MoveOperationCode => PatchOperationKind.Move,
             CopyOperationCode => PatchOperationKind.Copy,
             ListDiffOperationCode => PatchOperationKind.ListDiff,
             _ => throw new InvalidOperationException($"Unsupported operation '{opCode}'.")
         };
 
-    private static void ApplyOperation(ref JsonNode? root, PatchOperation operation)
+    private static void ApplyOperation(ref JsonNode? root, PatchOperation operation, TextRangeBudget rangeBudget)
     {
         switch (operation.Kind)
         {
@@ -2367,6 +2414,9 @@ public static class JsonMorph
                 break;
             case PatchOperationKind.TextDiff:
                 ApplyTextDiff(ref root, operation.Path, operation.Value);
+                break;
+            case PatchOperationKind.TextRange:
+                ApplyTextRange(ref root, operation.Path, operation.Value, rangeBudget);
                 break;
             case PatchOperationKind.Move:
                 ApplyMove(ref root, operation.Path, operation.FromPath);
@@ -2685,6 +2735,13 @@ public static class JsonMorph
             default:
                 throw new InvalidOperationException("Text diff target not found.");
         }
+    }
+
+    private static void ApplyTextRange(ref JsonNode? root, string path, JsonNode? valueNode, TextRangeBudget budget)
+    {
+        string source = RequireStringValue(ResolveNode(root, path));
+        string result = TextRanges.Apply(source, valueNode, budget);
+        ApplyReplace(ref root, path, JsonValue.Create(result));
     }
 
     private static void ApplyMove(ref JsonNode? root, string path, string? fromPath)

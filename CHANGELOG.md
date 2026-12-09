@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add experimental opt-in versioned UTF-16 text ranges with bounded generation and application; existing generation defaults and historical patch semantics remain unchanged.
+
 All notable changes to this project will be documented in this file.
 
 ## [1.3.0] - 2026-12-08
