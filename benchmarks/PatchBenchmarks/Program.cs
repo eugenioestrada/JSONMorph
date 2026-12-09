@@ -476,6 +476,44 @@ static EvaluationCase[] CreateCases(int seed)
     }
     static string Wrap(IEnumerable<string> items) => JsonSerializer.Serialize(new { items });
 
+    static (string Before, string After) ReorderAndEditRecords(
+        int count, int rotation, int editEvery, int duplicateGroups = 0, bool removeAnchors = false)
+    {
+        JsonObject[] original = Enumerable.Range(0, count).Select(index =>
+        {
+            int label = duplicateGroups == 0 ? index : index % duplicateGroups;
+            return new JsonObject
+            {
+                ["label"] = removeAnchors ? "shared" : $"record-{label:D3}",
+                ["details"] = removeAnchors
+                    ? new string('x', 160)
+                    : $"details-{label:D3}-" + new string((char)('a' + label % 26), 160),
+                ["revision"] = 0,
+                ["enabled"] = true
+            };
+        }).ToArray();
+        JsonObject[] modified = Enumerable.Range(0, count)
+            .Select(index => (JsonObject)original[(index + rotation) % count].DeepClone())
+            .ToArray();
+        for (int index = 0; index < count; index += editEvery)
+        {
+            modified[index]["revision"] = 1;
+            if (removeAnchors)
+            {
+                modified[index]["details"] = new string((char)('A' + index % 26), 160);
+                modified[index]["enabled"] = false;
+            }
+        }
+
+        return (JsonSerializer.Serialize(new { items = original }), JsonSerializer.Serialize(new { items = modified }));
+    }
+
+    (string Before, string After) reorderedEditedBlock = ReorderAndEditRecords(32, 8, 1);
+    (string Before, string After) reorderedEditedSmall = ReorderAndEditRecords(12, 3, 1);
+    (string Before, string After) reorderedEditedDuplicates = ReorderAndEditRecords(24, 5, 2, duplicateGroups: 6);
+    (string Before, string After) reorderedEditedAmbiguous = ReorderAndEditRecords(24, 6, 1, removeAnchors: true);
+    (string Before, string After) reorderedEditedOverLimit = ReorderAndEditRecords(257, 16, 1);
+
     return
     [
         new("text-separated-escaped-utf16", [JsonSerializer.Serialize(textBefore), JsonSerializer.Serialize(textAfter)]),
@@ -573,7 +611,12 @@ static EvaluationCase[] CreateCases(int seed)
         new("reorder-small", [Wrap(reorder.Take(3)), Wrap(reorder.Take(3).Reverse())]),
         new("reorder-boundary-256", [Wrap(boundary.Take(256)), Wrap(boundary.Take(256).Skip(4).Concat(boundary.Take(4)))]),
         new("reorder-boundary-257", [Wrap(boundary), Wrap(boundary.Skip(4).Concat(boundary.Take(4)))]),
-        new("reorder-swap", [Wrap(reorder), Wrap(reorder.Take(19).Concat(new[] { reorder[20], reorder[19] }).Concat(reorder.Skip(21)))])
+        new("reorder-swap", [Wrap(reorder), Wrap(reorder.Take(19).Concat(new[] { reorder[20], reorder[19] }).Concat(reorder.Skip(21)))]),
+        new("reorder-edit-block-32", [reorderedEditedBlock.Before, reorderedEditedBlock.After]),
+        new("reorder-edit-small-12", [reorderedEditedSmall.Before, reorderedEditedSmall.After]),
+        new("reorder-edit-duplicates-24", [reorderedEditedDuplicates.Before, reorderedEditedDuplicates.After]),
+        new("reorder-edit-ambiguous-24", [reorderedEditedAmbiguous.Before, reorderedEditedAmbiguous.After]),
+        new("reorder-edit-over-limit-257", [reorderedEditedOverLimit.Before, reorderedEditedOverLimit.After])
     ];
 }
 

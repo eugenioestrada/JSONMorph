@@ -630,6 +630,64 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
+    public void ReorderedObjectsWithLocalEditsUseMovesOnlyForUnambiguousMatches()
+    {
+        JsonObject[] originalItems = Enumerable.Range(0, 12).Select(index => new JsonObject
+        {
+            ["label"] = $"record-{index:D2}",
+            ["details"] = $"details-{index:D2}-" + new string((char)('a' + index % 26), 160),
+            ["revision"] = 0,
+            ["enabled"] = true
+        }).ToArray();
+
+        foreach (int rotation in new[] { 3, 9 })
+        {
+            JsonObject[] modifiedItems = Enumerable.Range(0, originalItems.Length)
+                .Select(index => (JsonObject)originalItems[(index + rotation) % originalItems.Length].DeepClone())
+                .ToArray();
+            foreach (JsonObject item in modifiedItems)
+                item["revision"] = 1;
+
+            string original = JsonSerializer.Serialize(new { items = originalItems });
+            string modified = JsonSerializer.Serialize(new { items = modifiedItems });
+            foreach (bool indented in new[] { false, true })
+            foreach ((string before, string after) in new[] { (original, modified), (modified, original) })
+            {
+                string patch = JsonMorph.GeneratePatch(before, after, indented);
+                JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+                Assert.IsTrue(operations.Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+                Assert.IsTrue(operations.Any(operation => operation!["op"]!.GetValue<string>() == "rp"));
+                Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
+            }
+        }
+
+        JsonObject[] duplicateItems = Enumerable.Range(0, 12).Select(index =>
+        {
+            int group = index / 2;
+            return new JsonObject
+            {
+                ["label"] = $"record-{group:D2}",
+                ["details"] = $"details-{group:D2}",
+                ["revision"] = 0
+            };
+        }).ToArray();
+        JsonObject[] duplicateEdits = Enumerable.Range(0, duplicateItems.Length)
+            .Select(index => (JsonObject)duplicateItems[(index + 4) % duplicateItems.Length].DeepClone())
+            .ToArray();
+        foreach (JsonObject item in duplicateEdits)
+            item["revision"] = 1;
+
+        string duplicateBefore = JsonSerializer.Serialize(new { items = duplicateItems });
+        string duplicateAfter = JsonSerializer.Serialize(new { items = duplicateEdits });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(duplicateBefore, duplicateAfter, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(duplicateAfter), JsonNode.Parse(JsonMorph.ApplyPatch(duplicateBefore, patch))));
+        }
+    }
+
+    [TestMethod]
     [DataRow("""{"~\/":[[1,2,3],[4,5]]}""", """{"~\/":[[1,3],[4,5,6,7]]}""")]
     [DataRow("""[1,1,2,2,3]""", """[1,7,8,1,2,2,3]""")]
     [DataRow("""{"items":["\u00e9","😀","quote\""]}""", """{"items":["😀","quote\"","\u00e9"]}""")]
