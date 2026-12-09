@@ -94,6 +94,19 @@ public sealed class InteriorArrayTests
     }
 
     [TestMethod]
+    public void FingerprintBudgetBoundaryKeepsResultApplicable()
+    {
+        foreach (int length in new[] { 130_000, 132_000 })
+        {
+            string value = new('x', length);
+            string original = JsonSerializer.Serialize(new[] { "old", value, "old-tail" });
+            string target = JsonSerializer.Serialize(new[] { "new", "extra", value, "new-tail" });
+            string patch = JsonMorph.GeneratePatch(original, target, false);
+            Assert.AreEqual(target, JsonMorph.ApplyPatch(original, patch, false), $"length={length}");
+        }
+    }
+
+    [TestMethod]
     public void RandomizedShiftedRunsRoundTrip()
     {
         var random = new Random(20261209);
