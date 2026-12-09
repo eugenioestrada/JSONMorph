@@ -215,6 +215,7 @@ public static class JsonMorph
         var collectedOperations = new List<JsonObject>();
         CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
         UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
+        UseCrossObjectMoves(originalDocument.RootElement, modifiedDocument.RootElement, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -670,6 +671,272 @@ public static class JsonMorph
         }
         return operations;
     }
+
+    private static void UseCrossObjectMoves(
+        JsonElement original,
+        JsonElement modified,
+        List<JsonObject> operations,
+        bool writeIndented)
+    {
+        const int maxCandidates = 16;
+        const int maxValueCharacters = 65536;
+        const int minimumValueCharacters = 128;
+        var additions = new List<(int Index, string Path, string ParentPath, JsonElement Value, string RawValue)>();
+        var removals = new List<(int Index, string Path, string ParentPath, JsonElement Value, string RawValue)>();
+        int valueCharacters = 0;
+
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != AddOperationCode ||
+                operation[ValuePropertyName] is not JsonNode addValue)
+                continue;
+
+            string rawValue = addValue.ToJsonString();
+            if (rawValue.Length < minimumValueCharacters)
+                continue;
+
+            string path = operation[PathPropertyName]!.GetValue<string>();
+            if (!TryResolveObjectProperty(path, modified, out JsonElement value, out string parentPath) ||
+                value.ValueKind == JsonValueKind.Null ||
+                !TryResolveObjectParent(original, parentPath, out _) ||
+                !TryResolveObjectParent(modified, parentPath, out _))
+                continue;
+
+            valueCharacters += rawValue.Length;
+            if (valueCharacters > maxValueCharacters)
+                return;
+
+            additions.Add((i, path, parentPath, value, rawValue));
+            if (additions.Count > maxCandidates)
+                return;
+        }
+
+        if (additions.Count == 0)
+            return;
+
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != RemoveOperationCode)
+                continue;
+
+            string path = operation[PathPropertyName]!.GetValue<string>();
+            if (!TryResolveObjectProperty(path, original, out JsonElement value, out string parentPath))
+                continue;
+
+            string rawValue = value.GetRawText();
+            if (rawValue.Length < minimumValueCharacters || value.ValueKind == JsonValueKind.Null ||
+                HasDuplicateProperties(value) ||
+                !TryResolveObjectParent(modified, parentPath, out _))
+                continue;
+
+            valueCharacters += rawValue.Length;
+            if (valueCharacters > maxValueCharacters)
+                return;
+
+            removals.Add((i, path, parentPath, value, rawValue));
+            if (removals.Count > maxCandidates)
+                return;
+        }
+
+        if (additions.Count == 0 || removals.Count == 0)
+            return;
+
+        var matches = new List<(int Add, int Remove, JsonObject Move)>();
+        var additionMatchCounts = new int[additions.Count];
+        var removalMatchCounts = new int[removals.Count];
+        for (int addIndex = 0; addIndex < additions.Count; addIndex++)
+        {
+            (int operationIndex, string destinationPath, string destinationParent, JsonElement destinationValue, string destinationRaw) =
+                additions[addIndex];
+            for (int removeIndex = 0; removeIndex < removals.Count; removeIndex++)
+            {
+                (int removeOperationIndex, string sourcePath, string sourceParent, JsonElement sourceValue, string sourceRaw) =
+                    removals[removeIndex];
+                if (sourceParent == destinationParent ||
+                    PathsOverlap(sourcePath, destinationPath) ||
+                    (!string.Equals(sourceRaw, destinationRaw, StringComparison.Ordinal) &&
+                        !ElementsEqual(sourceValue, destinationValue)) ||
+                    HasInterferingOperation(operations, operationIndex, removeOperationIndex,
+                        sourcePath, sourceParent, destinationPath, destinationParent))
+                    continue;
+
+                JsonObject move = CreateMoveOperation(destinationPath, sourcePath);
+                if (CalculatePatchSize(new[] { move }, writeIndented) >=
+                    CalculatePatchSize(new[] { operations[operationIndex], operations[removeOperationIndex] }, writeIndented))
+                    continue;
+
+                matches.Add((addIndex, removeIndex, move));
+                additionMatchCounts[addIndex]++;
+                removalMatchCounts[removeIndex]++;
+            }
+        }
+
+        if (matches.Count == 0)
+            return;
+
+        var replacements = new Dictionary<int, JsonObject>();
+        var consumedOperations = new HashSet<int>();
+        foreach ((int addIndex, int removeIndex, JsonObject move) in matches)
+        {
+            if (additionMatchCounts[addIndex] != 1 || removalMatchCounts[removeIndex] != 1)
+                continue;
+
+            (int addOperationIndex, string destinationPath, string destinationParent, _, _) = additions[addIndex];
+            (int removeOperationIndex, string sourcePath, string sourceParent, _, _) = removals[removeIndex];
+            if (replacements.Values.Any(existing =>
+                PathsOverlap(existing[PathPropertyName]!.GetValue<string>(), destinationPath) ||
+                PathsOverlap(existing[FromPropertyName]!.GetValue<string>(), sourcePath) ||
+                PathsOverlap(existing[PathPropertyName]!.GetValue<string>(), sourcePath) ||
+                PathsOverlap(existing[FromPropertyName]!.GetValue<string>(), destinationPath) ||
+                IsAncestorOrSelf(sourceParent, existing[PathPropertyName]!.GetValue<string>()) ||
+                IsAncestorOrSelf(destinationParent, existing[PathPropertyName]!.GetValue<string>()) ||
+                IsAncestorOrSelf(existing[FromPropertyName]!.GetValue<string>(), sourceParent) ||
+                IsAncestorOrSelf(existing[PathPropertyName]!.GetValue<string>(), destinationParent)))
+                continue;
+
+            replacements.Add(addOperationIndex, move);
+            consumedOperations.Add(removeOperationIndex);
+        }
+
+        if (replacements.Count == 0)
+            return;
+
+        var candidate = new List<JsonObject>(operations.Count - consumedOperations.Count);
+        for (int i = 0; i < operations.Count; i++)
+        {
+            if (replacements.TryGetValue(i, out JsonObject? move))
+                candidate.Add(move);
+            else if (!consumedOperations.Contains(i))
+                candidate.Add(operations[i]);
+        }
+
+        if (CalculatePatchSize(candidate, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(candidate);
+        }
+    }
+
+    private static bool HasInterferingOperation(
+        List<JsonObject> operations,
+        int addIndex,
+        int removeIndex,
+        string sourcePath,
+        string sourceParent,
+        string destinationPath,
+        string destinationParent)
+    {
+        for (int i = 0; i < operations.Count; i++)
+        {
+            if (i == addIndex || i == removeIndex)
+                continue;
+
+            JsonObject operation = operations[i];
+            string path = operation[PathPropertyName]!.GetValue<string>();
+            if (PathsOverlap(path, sourcePath) || PathsOverlap(path, destinationPath) ||
+                IsAncestorOrSelf(path, sourceParent) || IsAncestorOrSelf(path, destinationParent))
+                return true;
+
+            if (operation[FromPropertyName] is JsonValue fromNode &&
+                fromNode.TryGetValue(out string? fromPath) && fromPath is not null &&
+                (PathsOverlap(fromPath, sourcePath) || PathsOverlap(fromPath, destinationPath) ||
+                 IsAncestorOrSelf(fromPath, sourceParent) || IsAncestorOrSelf(fromPath, destinationParent)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveObjectProperty(
+        string path,
+        JsonElement root,
+        out JsonElement value,
+        out string parentPath)
+    {
+        value = default;
+        parentPath = string.Empty;
+        int separator = path.LastIndexOf('/');
+        if (separator < 0 || separator == path.Length - 1)
+            return false;
+
+        parentPath = separator == 0 ? string.Empty : path[..separator];
+        if (!TryResolveObjectParent(root, parentPath, out JsonElement parent))
+            return false;
+
+        string propertyName = DecodeSegment(path.AsSpan(separator + 1));
+        if (propertyName.Length == 0 || HasDuplicatePropertyNames(parent) ||
+            !TryGetUniqueProperty(parent, propertyName, out value))
+            return false;
+
+        return true;
+    }
+
+    private static bool TryResolveObjectParent(JsonElement root, string path, out JsonElement parent)
+    {
+        parent = root;
+        if (parent.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (path.Length == 0)
+            return true;
+
+        var reader = new PathReader(path);
+        while (reader.TryRead(out ReadOnlySpan<char> segment))
+        {
+            if (segment.IsEmpty || parent.ValueKind != JsonValueKind.Object ||
+                HasDuplicatePropertyNames(parent) ||
+                !TryGetUniqueProperty(parent, DecodeSegment(segment), out JsonElement child) ||
+                child.ValueKind != JsonValueKind.Object)
+                return false;
+
+            parent = child;
+            if (reader.IsAtEnd)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryGetUniqueProperty(JsonElement parent, string name, out JsonElement value)
+    {
+        value = default;
+        bool found = false;
+        foreach (JsonProperty property in parent.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.Ordinal))
+                continue;
+            if (found)
+                return false;
+
+            value = property.Value;
+            found = true;
+        }
+
+        return found;
+    }
+
+    private static bool HasDuplicatePropertyNames(JsonElement element)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool PathsOverlap(string left, string right) =>
+        IsRootPath(left) || IsRootPath(right) ||
+        IsAncestorOrSelf(left, right) || IsAncestorOrSelf(right, left);
+
+    private static bool IsAncestorOrSelf(string ancestor, string path) =>
+        ancestor == path || (ancestor.Length > 0 &&
+            path.StartsWith(ancestor, StringComparison.Ordinal) &&
+            path.Length > ancestor.Length && path[ancestor.Length] == '/');
 
     private static bool TryCreateForwardMove(List<JsonElement> original, List<JsonElement> modified, string path, int first, out JsonObject? operation)
     {

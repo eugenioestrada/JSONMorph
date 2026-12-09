@@ -35,10 +35,13 @@ EvaluationCase[] cases = CreateCases(Seed);
 var measurements = new List<Measurement>();
 var generatedPatches = new Dictionary<(string Version, string Case, bool Indented), string[]>();
 
-foreach (JsonMorphVersion version in versions)
-foreach (EvaluationCase evaluationCase in cases)
+for (int caseIndex = 0; caseIndex < cases.Length; caseIndex++)
 foreach (bool indented in new[] { false, true })
+foreach (JsonMorphVersion version in (caseIndex + (indented ? 1 : 0)) % 2 == 0
+    ? versions
+    : versions.Reverse())
 {
+    EvaluationCase evaluationCase = cases[caseIndex];
     string[]? patches = null;
     string? generationError = null;
     try
@@ -390,6 +393,25 @@ static EvaluationCase[] CreateCases(int seed)
     string large = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D4}-"));
     string repeatedBefore = JsonSerializer.Serialize(new { source = large, other = 1 });
     string repeatedAfter = JsonSerializer.Serialize(new { source = large, other = 2, copy = large, second = large });
+    string crossMoveValue = JsonSerializer.Serialize(new
+    {
+        payload = new string('m', 2048),
+        metadata = new { version = 3, tags = new[] { "stable", "large" } }
+    });
+    string crossMoveBefore = $$$"""{"left":{"moved":{{{crossMoveValue}}},"keep":1},"right":{"keep":2}}""";
+    string crossMoveAfter = $$$"""{"left":{"keep":1},"right":{"keep":2,"moved":{{{crossMoveValue}}}}}""";
+    string crossArrayValue = JsonSerializer.Serialize(Enumerable.Range(0, 80)
+        .Select(index => $"array-item-{index:D3}-{new string('a', 24)}").ToArray());
+    JsonObject crossArrayBeforeNode = new()
+    {
+        ["left"] = new JsonObject { ["payload"] = JsonNode.Parse(crossArrayValue), ["keep"] = new string('k', 512) },
+        ["right"] = new JsonObject { ["keep"] = true }
+    };
+    JsonObject crossArrayAfterNode = crossArrayBeforeNode.DeepClone().AsObject();
+    crossArrayAfterNode["left"]!.AsObject().Remove("payload");
+    crossArrayAfterNode["right"]!["payload"] = JsonNode.Parse(crossArrayValue);
+    string crossArrayBefore = crossArrayBeforeNode.ToJsonString();
+    string crossArrayAfter = crossArrayAfterNode.ToJsonString();
     string escapedBefore = JsonSerializer.Serialize(new Dictionary<string, object?>
     {
         ["a/~source"] = new { text = large, values = new object?[] { null, 2, "x" } },
@@ -454,6 +476,18 @@ static EvaluationCase[] CreateCases(int seed)
         new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
         new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
         new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
+        new("cross-object-move-large-object", [crossMoveBefore, crossMoveAfter]),
+        new("cross-object-move-large-array-subtree", [crossArrayBefore, crossArrayAfter]),
+        new("cross-object-move-small", ["""{"left":{"old":1},"right":{}}""", """{"left":{},"right":{"new":1}}"""]),
+        new("cross-object-move-duplicate-values", [
+            """{"left":{"old-a":{"value":"same"},"old-b":{"value":"same"}},"right":{}}""",
+            """{"left":{},"right":{"new-a":{"value":"same"},"new-b":{"value":"same"}}}"""]),
+        new("cross-object-move-array-element", [
+            """{"left":{"items":[{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}]},"right":{}}""",
+            """{"left":{"items":[]},"right":{"moved":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}}}"""]),
+        new("cross-object-move-existing-destination", [
+            """{"left":{"old":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}},"right":{"new":{"keep":true}}}""",
+            """{"left":{},"right":{"new":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}}}"""]),
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),

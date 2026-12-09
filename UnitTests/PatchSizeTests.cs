@@ -9,6 +9,117 @@ namespace UnitTests;
 public sealed class PatchSizeTests
 {
     [TestMethod]
+    public void LargeEqualPropertiesInDifferentObjectsUseSmallerMoves()
+    {
+        string value = JsonSerializer.Serialize(new { payload = new string('x', 1024), metadata = new { version = 1 } });
+        string original = $$$"""{"left":{"old":{{{value}}},"keep":true},"right":{"keep":true}}""";
+        string modified = $$$"""{"left":{"keep":true},"right":{"keep":true,"new":{{{value}}}}}""";
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual(1, operations.Count, patch);
+            Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
+            Assert.AreEqual("/left/old", operations[0]!["f"]!.GetValue<string>());
+            Assert.AreEqual("/right/new", operations[0]!["p"]!.GetValue<string>());
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
+                JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
+
+            var addAndRemove = new JsonArray(
+                new JsonObject { ["op"] = "a", ["p"] = "/right/new", ["v"] = JsonNode.Parse(value) },
+                new JsonObject { ["op"] = "rm", ["p"] = "/left/old" });
+            string expanded = addAndRemove.ToJsonString(indented ? new JsonSerializerOptions { WriteIndented = true } : null);
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(expanded), Encoding.UTF8.GetByteCount(patch));
+        }
+    }
+
+    [TestMethod]
+    public void WholeArraySubtreesCanMoveWithoutChangingTheirContents()
+    {
+        string value = JsonSerializer.Serialize(Enumerable.Range(0, 80).Select(index => $"item-{index:D3}").ToArray());
+        JsonObject originalNode = new()
+        {
+            ["left"] = new JsonObject { ["payload"] = JsonNode.Parse(value), ["keep"] = new string('k', 512) },
+            ["right"] = new JsonObject { ["keep"] = true }
+        };
+        JsonObject modifiedNode = originalNode.DeepClone().AsObject();
+        modifiedNode["left"]!.AsObject().Remove("payload");
+        modifiedNode["right"]!["payload"] = JsonNode.Parse(value);
+        string original = originalNode.ToJsonString();
+        string modified = modifiedNode.ToJsonString();
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>(), patch);
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
+                JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void CrossObjectMoveEscapesSourceAndDestinationPropertyNames()
+    {
+        string value = JsonSerializer.Serialize(new { payload = new string('x', 512) });
+        string original = $$$"""{"left":{"old/~":{{{value}}},"keep":true},"right":{"keep":true}}""";
+        string modified = $$$"""{"left":{"keep":true},"right":{"keep":true,"new/~":{{{value}}}}}""";
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonObject move = JsonNode.Parse(patch)![0]!.AsObject();
+            Assert.AreEqual("mv", move["op"]!.GetValue<string>());
+            Assert.AreEqual("/left/old~1~0", move["f"]!.GetValue<string>());
+            Assert.AreEqual("/right/new~1~0", move["p"]!.GetValue<string>());
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
+                JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void CrossObjectMoveRetainsDestinationInsertionOrder()
+    {
+        string value = JsonSerializer.Serialize(new { payload = new string('x', 512) });
+        string original = $$$"""{"left":{"old":{{{value}}},"keep":"{{{new string('k', 512)}}}"},"right":{"keep":true}}""";
+        string modified = $$$"""{"left":{"keep":"{{{new string('k', 512)}}}"},"right":{"keep":true,"first":1,"new":{{{value}}},"last":2}}""";
+        var historicalOperations = new JsonArray(
+            new JsonObject { ["op"] = "rm", ["p"] = "/left/old" },
+            new JsonObject { ["op"] = "a", ["p"] = "/right/first", ["v"] = 1 },
+            new JsonObject { ["op"] = "a", ["p"] = "/right/new", ["v"] = JsonNode.Parse(value) },
+            new JsonObject { ["op"] = "a", ["p"] = "/right/last", ["v"] = 2 });
+        string baselineResult = JsonMorph.ApplyPatch(original, historicalOperations.ToJsonString(), false);
+        Assert.AreEqual(modified, baselineResult);
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.AreEqual(baselineResult, JsonMorph.ApplyPatch(original, patch, false));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("""{"left":{"old":1},"right":{}}""", """{"left":{},"right":{"new":1}}""")]
+    [DataRow("""{"left":{"old-a":{"value":"same"},"old-b":{"value":"same"}},"right":{}}""",
+        """{"left":{},"right":{"new-a":{"value":"same"},"new-b":{"value":"same"}}}""")]
+    [DataRow("""{"left":{"items":[{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}]},"right":{}}""",
+        """{"left":{"items":[]},"right":{"moved":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}}}""")]
+    [DataRow("""{"left":{"old":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}},"right":{"new":{"keep":true}}}""",
+        """{"left":{},"right":{"new":{"payload":"large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large-large"}}}""")]
+    public void CrossObjectMoveCandidatesKeepAmbiguousAndUnsafeChangesUnmodified(string original, string modified)
+    {
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray()
+                .Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
+                JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
     public void StableSourceCopiesLargeValuesWithEscapedPathsAndPriorEdits()
     {
         string text = new('x', 500);
