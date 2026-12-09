@@ -1064,7 +1064,15 @@ public static class JsonMorph
         JsonObject textDiffOperation = CreateTextDiffOperation(path, prefixLength, deleteLength, insertText);
         JsonObject replaceOperation = CreateReplaceOperation(path, JsonValue.Create(modified)!);
 
-        if (CalculatePatchSize(new[] { textDiffOperation }, writeIndented) < CalculatePatchSize(new[] { replaceOperation }, writeIndented))
+        int textDiffSize = CalculatePatchSize(new[] { textDiffOperation }, writeIndented);
+        int replaceSize = CalculatePatchSize(new[] { replaceOperation }, writeIndented);
+        List<JsonObject>? split = TrySplitTextDiff(path, original, modified, prefixLength, suffixLength);
+        if (split is not null && CalculatePatchSize(split, writeIndented) < Math.Min(textDiffSize, replaceSize))
+        {
+            foreach (JsonObject operation in split)
+                operations.Add(operation);
+        }
+        else if (textDiffSize < replaceSize)
         {
             operations.Add(textDiffOperation);
         }
@@ -1072,6 +1080,66 @@ public static class JsonMorph
         {
             operations.Add(replaceOperation);
         }
+    }
+
+    private static List<JsonObject>? TrySplitTextDiff(string path, string original, string modified, int prefix, int suffix)
+    {
+        const int probeLength = 32;
+        const int maxProbes = 16;
+        const int maxRegionLength = 16384;
+        int originalEnd = original.Length - suffix;
+        int modifiedEnd = modified.Length - suffix;
+        int originalLength = originalEnd - prefix;
+        int modifiedLength = modifiedEnd - prefix;
+        if (originalLength < 192 || modifiedLength < 192 ||
+            originalLength > maxRegionLength || modifiedLength > maxRegionLength)
+            return null;
+
+        int bestOriginal = 0, bestModified = 0, bestLength = 0;
+        int stride = Math.Max(probeLength, (originalLength - probeLength) / maxProbes);
+        for (int position = prefix; position + probeLength <= originalEnd && position < prefix + stride * maxProbes; position += stride)
+        {
+            int relativePosition = position - prefix;
+            int match = relativePosition + probeLength <= modifiedLength &&
+                original.AsSpan(position, probeLength).SequenceEqual(modified.AsSpan(position, probeLength))
+                ? relativePosition
+                : modified.AsSpan(prefix, modifiedLength).IndexOf(original.AsSpan(position, probeLength), StringComparison.Ordinal);
+            if (match < 0)
+                continue;
+            int left = position, right = prefix + match, length = probeLength;
+            while (left > prefix && right > prefix && original[left - 1] == modified[right - 1])
+            {
+                left--;
+                right--;
+                length++;
+            }
+            while (left + length < originalEnd && right + length < modifiedEnd &&
+                   original[left + length] == modified[right + length])
+                length++;
+            if (length > bestLength)
+                (bestOriginal, bestModified, bestLength) = (left, right, length);
+        }
+
+        if (bestLength < 128)
+            return null;
+        if ((bestOriginal > 0 && char.IsHighSurrogate(original[bestOriginal - 1]) && char.IsLowSurrogate(original[bestOriginal])) ||
+            (bestModified > 0 && char.IsHighSurrogate(modified[bestModified - 1]) && char.IsLowSurrogate(modified[bestModified])))
+        {
+            bestOriginal++;
+            bestModified++;
+            bestLength--;
+        }
+        if ((bestOriginal + bestLength < original.Length && char.IsHighSurrogate(original[bestOriginal + bestLength - 1]) && char.IsLowSurrogate(original[bestOriginal + bestLength])) ||
+            (bestModified + bestLength < modified.Length && char.IsHighSurrogate(modified[bestModified + bestLength - 1]) && char.IsLowSurrogate(modified[bestModified + bestLength])))
+            bestLength--;
+
+        int originalRight = bestOriginal + bestLength;
+        int modifiedRight = bestModified + bestLength;
+        return
+        [
+            CreateTextDiffOperation(path, originalRight, originalEnd - originalRight, modified.Substring(modifiedRight, modifiedEnd - modifiedRight)),
+            CreateTextDiffOperation(path, prefix, bestOriginal - prefix, modified.Substring(prefix, bestModified - prefix))
+        ];
     }
 
     private static JsonNode ParseJsonNode(string json, string parameterName) =>
