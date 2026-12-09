@@ -9,6 +9,47 @@ namespace UnitTests;
 public sealed class PatchSizeTests
 {
     [TestMethod]
+    public void StableSourceCopiesLargeValuesWithEscapedPathsAndPriorEdits()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["a/~source"] = new { text, data = new object?[] { null, 2 } },
+            ["before"] = 0,
+            ["items"] = new[] { 1, 2 }
+        });
+        JsonObject modified = JsonNode.Parse(original)!.AsObject();
+        modified["before"] = 1;
+        modified["items"]!.AsArray().Insert(0, modified["a/~source"]!.DeepClone());
+        modified["copy"] = modified["a/~source"]!.DeepClone();
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonObject[] copies = operations.Select(node => node!.AsObject())
+                .Where(op => op["op"]!.GetValue<string>() == "cp").ToArray();
+            Assert.HasCount(2, copies);
+            Assert.IsTrue(copies.All(op => op["f"]!.GetValue<string>() == "/a~1~0source"));
+            Assert.IsTrue(JsonNode.DeepEquals(modified, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void ModifiedSourceAndArrayReplacementAreNotUsedAsCopies()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { source = text, items = new[] { "old" } });
+        string modified = JsonSerializer.Serialize(new { source = "changed", items = new[] { text }, copy = text });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
     public void SeparatedTextEditsUseSmallerExistingOperationsInReverseOrder()
     {
         string shared = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D3}-😀-\\-\";"));
@@ -35,6 +76,16 @@ public sealed class PatchSizeTests
             Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(replacement.ToJsonString(options)));
             Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(singleDiff.ToJsonString(options)));
         }
+    }
+
+    [TestMethod]
+    public void NullIsNotUsedAsCopySource()
+    {
+        const string original = """{"source":null,"other":0}""";
+        const string modified = """{"source":null,"other":1}""";
+        string patch = JsonMorph.GeneratePatch(original, modified, false);
+        Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
     }
 
     [TestMethod]

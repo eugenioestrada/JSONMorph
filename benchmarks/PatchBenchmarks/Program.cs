@@ -9,13 +9,13 @@ const int Seed = 20261209;
 const int Warmups = 2;
 const int Iterations = 7;
 
-if (args.Length is < 2 or > 3)
+if (args.Length is < 2 or > 4)
 {
-    Console.Error.WriteLine("Usage: PatchBenchmarks <baseline JSONMorph.dll> <candidate JSONMorph.dll> [historical fixture JSON]");
+    Console.Error.WriteLine("Usage: PatchBenchmarks <baseline JSONMorph.dll> <candidate JSONMorph.dll> [historical fixture JSON or directory] [legacy JSONMorph.dll]");
     return 1;
 }
 
-string fixturePath = args.Length == 3
+string fixturePath = args.Length >= 3
     ? Path.GetFullPath(args[2])
     : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
         "UnitTests", "Fixtures"));
@@ -203,6 +203,40 @@ foreach (JsonMorphVersion reader in versions)
     }
 }
 
+var legacyCompatibility = new List<object>();
+if (args.Length == 4)
+{
+    using var legacy = new LegacyReader(args[3]);
+    foreach (EvaluationCase evaluationCase in cases)
+    foreach (bool indented in new[] { false, true })
+    {
+        string? error = null;
+        bool compatible = false;
+        bool containsCopy = false;
+        if (generatedPatches.TryGetValue((candidate.Label, evaluationCase.Name, indented), out string[]? patches))
+        {
+            containsCopy = patches.Any(patch => JsonNode.Parse(patch)!.AsArray()
+                .Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            try
+            {
+                string result = legacy.ApplyPatches(evaluationCase.Before, patches);
+                compatible = JsonNode.DeepEquals(JsonNode.Parse(evaluationCase.After), JsonNode.Parse(result));
+                if (!compatible)
+                    error = "Reader output differs from the intended document.";
+            }
+            catch (Exception exception)
+            {
+                error = Describe(exception);
+            }
+        }
+        else
+            error = "Producer did not generate a patch sequence.";
+
+        legacyCompatibility.Add(new { @case = evaluationCase.Name, format = indented ? "indented" : "compact",
+            containsCopy, appliedToIntendedDocument = compatible, error });
+    }
+}
+
 var summary = new List<object>();
 foreach (string format in new[] { "compact", "indented" })
 {
@@ -242,6 +276,7 @@ var report = new
     measurements,
     summary,
     compatibility,
+    legacyCompatibility,
     historical
 };
 Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
@@ -352,6 +387,28 @@ static EvaluationCase[] CreateCases(int seed)
     string sequenceMiddle = """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""";
     string sequenceEnd = """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}""";
 
+    string large = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D4}-"));
+    string repeatedBefore = JsonSerializer.Serialize(new { source = large, other = 1 });
+    string repeatedAfter = JsonSerializer.Serialize(new { source = large, other = 2, copy = large, second = large });
+    string escapedBefore = JsonSerializer.Serialize(new Dictionary<string, object?>
+    {
+        ["a/~source"] = new { text = large, values = new object?[] { null, 2, "x" } },
+        ["items"] = new object[] { 1, 2 }
+    });
+    var escapedAfter = JsonNode.Parse(escapedBefore)!.AsObject();
+    escapedAfter["items"]!.AsArray().Insert(0, escapedAfter["a/~source"]!.DeepClone());
+    string changedSourceBefore = JsonSerializer.Serialize(new { source = large, earlier = 0 });
+    string changedSourceAfter = JsonSerializer.Serialize(new { source = "changed", earlier = 1, copy = large });
+    string uniqueBefore = JsonSerializer.Serialize(Enumerable.Range(0, 48)
+        .ToDictionary(i => $"source-{i:D2}", i => large + i));
+    var uniqueAfter = JsonNode.Parse(uniqueBefore)!.AsObject();
+    for (int i = 0; i < 16; i++)
+        uniqueAfter[$"new-{i:D2}"] = large + "unique" + i;
+    string boundedBefore = JsonSerializer.Serialize(Enumerable.Range(0, 12)
+        .ToDictionary(i => $"source-{i:D2}", i => large + i));
+    var boundedAfter = JsonNode.Parse(boundedBefore)!.AsObject();
+    for (int i = 0; i < 8; i++)
+        boundedAfter[$"new-{i:D2}"] = large + "unique" + i;
     string middle = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D3}-😀-\\-\";"));
     string textBefore = "prefix-A-" + middle + "-suffix-B";
     string textAfter = "prefix-CHANGED-" + middle + "-suffix-UPDATED";
@@ -391,6 +448,12 @@ static EvaluationCase[] CreateCases(int seed)
         new("unicode-and-escaped-paths", [unicodeBefore, unicodeAfter]),
         new("sparse-nested-edits", [sparseBefore, sparseAfter]),
         new("patch-sequence", [sequenceStart, sequenceMiddle, sequenceEnd]),
+        new("copy-large-repeated", [repeatedBefore, repeatedAfter]),
+        new("copy-escaped-object-array", [escapedBefore, escapedAfter.ToJsonString()]),
+        new("copy-source-modified-before-add", [changedSourceBefore, changedSourceAfter]),
+        new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
+        new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
+        new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
@@ -488,4 +551,27 @@ sealed class JsonMorphVersion : IDisposable
 sealed class IsolatedAssemblyLoadContext(string name) : AssemblyLoadContext(name, isCollectible: true)
 {
     protected override Assembly? Load(AssemblyName assemblyName) => null;
+}
+
+sealed class LegacyReader : IDisposable
+{
+    private readonly IsolatedAssemblyLoadContext _loadContext = new("legacy");
+    private readonly Func<string, string, string> _apply;
+
+    public LegacyReader(string path)
+    {
+        Assembly assembly = _loadContext.LoadFromAssemblyPath(Path.GetFullPath(path));
+        Type type = assembly.GetType("JSONMorph.JsonMorph", throwOnError: true)!;
+        _apply = type.GetMethod("ApplyPatch", [typeof(string), typeof(string)])!
+            .CreateDelegate<Func<string, string, string>>();
+    }
+
+    public string ApplyPatches(string before, IEnumerable<string> patches)
+    {
+        foreach (string patch in patches)
+            before = _apply(before, patch);
+        return before;
+    }
+
+    public void Dispose() => _loadContext.Unload();
 }
