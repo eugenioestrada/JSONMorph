@@ -9,6 +9,132 @@ namespace UnitTests;
 public sealed class PatchSizeTests
 {
     [TestMethod]
+    public void NestedStableSourcesCanBeCopiedAcrossSiblingEdits()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["box/~"] = new { source = text, sibling = 0 },
+            ["keep"] = true
+        });
+        JsonObject modified = JsonNode.Parse(original)!.AsObject();
+        modified["box/~"]!["sibling"] = 1;
+        modified["copy"] = text;
+        modified["second"] = text;
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
+            JsonObject[] copies = JsonNode.Parse(patch)!.AsArray().Select(node => node!.AsObject())
+                .Where(op => op["op"]!.GetValue<string>() == "cp").ToArray();
+            Assert.HasCount(2, copies);
+            Assert.IsTrue(copies.All(op => op["f"]!.GetValue<string>() == "/box~1~0/source"));
+            var options = new JsonSerializerOptions { WriteIndented = indented };
+            foreach (JsonObject copy in copies)
+            {
+                var add = new JsonArray(new JsonObject { ["op"] = "a", ["p"] = copy["p"]!.GetValue<string>(), ["v"] = text });
+                Assert.IsLessThan(Encoding.UTF8.GetByteCount(add.ToJsonString(options)),
+                    Encoding.UTF8.GetByteCount(new JsonArray(copy.DeepClone()).ToJsonString(options)));
+            }
+            Assert.IsTrue(JsonNode.DeepEquals(modified, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void NestedArraySourcesAreNotCopiedWhenTheirIndicesChange()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { box = new { items = new[] { text, "small" } }, keep = true });
+        string stable = JsonSerializer.Serialize(new { box = new { items = new[] { text, "small" } }, keep = true, copy = text });
+        string shifted = JsonSerializer.Serialize(new { box = new { items = new[] { "new", text, "small" } }, keep = true, copy = text });
+        foreach (bool indented in new[] { false, true })
+        {
+            string stablePatch = JsonMorph.GeneratePatch(original, stable, indented);
+            Assert.IsTrue(JsonNode.Parse(stablePatch)!.AsArray().Any(op =>
+                op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/items/0"));
+            string shiftedPatch = JsonMorph.GeneratePatch(original, shifted, indented);
+            Assert.IsFalse(JsonNode.Parse(shiftedPatch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(shifted), JsonNode.Parse(JsonMorph.ApplyPatch(original, shiftedPatch))));
+        }
+    }
+
+    [TestMethod]
+    public void ChangedOrAmbiguousNestedSourcesAreNotCopied()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { box = new { source = text, nil = (string?)null }, keep = true });
+        string changed = JsonSerializer.Serialize(new { box = new { source = "changed", nil = (string?)null }, keep = true, copy = text });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, changed, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(changed), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void NestedCopiesDoNotUseAmbiguousNamesOrLongerPaths()
+    {
+        string text = new('x', 150);
+        string longName = new('p', 300);
+        string original = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["box"] = new Dictionary<string, object?> { [""] = text, [longName] = text },
+            ["keep"] = true
+        });
+        JsonObject modified = JsonNode.Parse(original)!.AsObject();
+        modified["copy"] = text;
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(modified, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void DuplicateNestedNamesRetainExistingGenerationFailure()
+    {
+        string value = JsonSerializer.Serialize(new string('x', 500));
+        string original = $$"""{"box":{"source":{{value}},"source":{{value}}},"keep":true}""";
+        string modified = $$"""{"box":{"source":{{value}},"source":{{value}}},"keep":true,"copy":{{value}}}""";
+        foreach (bool indented in new[] { false, true })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => JsonMorph.GeneratePatch(original, modified, indented));
+        }
+    }
+
+    [TestMethod]
+    public void ReplacedAncestorIsNotUsedAsNestedCopySource()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { box = new { source = text, sibling = 0 }, keep = true });
+        string modified = JsonSerializer.Serialize(new { box = 1, keep = true, copy = text });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void MovedAncestorIsNotUsedAsNestedCopySource()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { box = new { source = text }, keep = true });
+        string modified = JsonSerializer.Serialize(new { renamed = new { source = text }, keep = true, copy = text });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "mv" && op["f"]!.GetValue<string>() == "/box"));
+            Assert.IsFalse(operations.Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
     public void NewTopLevelValuesCanBeCopiedAfterInsertion()
     {
         string text = new('x', 500);
@@ -30,6 +156,17 @@ public sealed class PatchSizeTests
             Assert.HasCount(3, operations);
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
+    }
+
+    [TestMethod]
+    public void NestedSearchStopsForOversizedDocuments()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { box = new { source = text, padding = new string('y', 66000) }, keep = true });
+        string modified = JsonSerializer.Serialize(new { box = new { source = text, padding = new string('y', 66000) }, keep = true, copy = text });
+        string patch = JsonMorph.GeneratePatch(original, modified, false);
+        Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
     }
 
     [TestMethod]
