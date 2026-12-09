@@ -399,6 +399,18 @@ static EvaluationCase[] CreateCases(int seed)
     escapedAfter["items"]!.AsArray().Insert(0, escapedAfter["a/~source"]!.DeepClone());
     string changedSourceBefore = JsonSerializer.Serialize(new { source = large, earlier = 0 });
     string changedSourceAfter = JsonSerializer.Serialize(new { source = "changed", earlier = 1, copy = large });
+    string nestedBefore = JsonSerializer.Serialize(new { container = new { branch = new { source = large, other = 0 } }, keep = true });
+    string nestedAfter = JsonSerializer.Serialize(new { container = new { branch = new { source = large, other = 1 } }, keep = true, copy = large, second = large });
+    string nestedArrayBefore = JsonSerializer.Serialize(new { container = new { items = new[] { large, "small" } }, keep = true });
+    string nestedArrayAfter = JsonSerializer.Serialize(new { container = new { items = new[] { large, "small" } }, keep = true, copy = large });
+    string nestedObjectBefore = JsonSerializer.Serialize(new { container = new Dictionary<string, object?> { ["a/~"] = new { text = large, nil = (string?)null, items = new[] { 1, 2 } } }, keep = true });
+    var nestedObjectAfter = JsonNode.Parse(nestedObjectBefore)!.AsObject();
+    nestedObjectAfter["copy"] = nestedObjectAfter["container"]!["a/~"]!.DeepClone();
+    string shiftedArrayAfter = JsonSerializer.Serialize(new { container = new { items = new[] { "new", large, "small" } }, keep = true, copy = large });
+    string nestedUniqueBefore = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 100).ToDictionary(i => $"key-{i}", i => large + i), keep = true });
+    string nestedUniqueAfter = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 100).ToDictionary(i => $"key-{i}", i => large + i), keep = true, copy = large + "unmatched" });
+    string nestedBoundedBefore = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 12).ToDictionary(i => $"key-{i}", i => large + i), keep = true });
+    string nestedBoundedAfter = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 12).ToDictionary(i => $"key-{i}", i => large + i), keep = true, copy = large + "unmatched" });
     string uniqueBefore = JsonSerializer.Serialize(Enumerable.Range(0, 48)
         .ToDictionary(i => $"source-{i:D2}", i => large + i));
     var uniqueAfter = JsonNode.Parse(uniqueBefore)!.AsObject();
@@ -412,6 +424,18 @@ static EvaluationCase[] CreateCases(int seed)
     string middle = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D3}-😀-\\-\";"));
     string textBefore = "prefix-A-" + middle + "-suffix-B";
     string textAfter = "prefix-CHANGED-" + middle + "-suffix-UPDATED";
+    string[] regions = Enumerable.Range(0, 3)
+        .Select(region => string.Concat(Enumerable.Range(0, 120).Select(i => $"r{region}-{i:D3}-😀-\\-\";"))).ToArray();
+    string multiBefore = "old-😀" + regions[0] + "remove-this" + regions[1] + "old-middle" + regions[2] + "old-end";
+    string multiAfter = "new-😁-long" + regions[0] + "" + regions[1] + "new" + regions[2] + "new-end";
+    string repetitiveMultiBefore = "A" + new string('x', 500) + "B" + new string('x', 500) + "C" + new string('x', 500) + "D";
+    string repetitiveMultiAfter = "E" + new string('x', 500) + "F" + new string('x', 500) + "G" + new string('x', 500) + "H";
+    string shortRegionsBefore = "A" + new string('x', 130) + "B" + new string('y', 130) + "C" + new string('z', 130) + "D";
+    string shortRegionsAfter = "E" + new string('x', 130) + "F" + new string('y', 130) + "G" + new string('z', 130) + "H";
+    string manySeparatedBefore = JsonSerializer.Serialize(Enumerable.Range(0, 20)
+        .ToDictionary(i => $"field-{i:D2}", i => $"A{i}" + middle + $"B{i}"));
+    string manySeparatedAfter = JsonSerializer.Serialize(Enumerable.Range(0, 20)
+        .ToDictionary(i => $"field-{i:D2}", i => $"C{i}" + middle + $"D{i}"));
     string adversarialBefore = "A" + new string('x', 16000) + "B";
     string adversarialAfter = "C" + new string('x', 16000) + "D";
     string unrelatedBefore = new string('a', 16000);
@@ -431,6 +455,25 @@ static EvaluationCase[] CreateCases(int seed)
     string[] reorder = Enumerable.Range(0, 40).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
     string[] duplicates = reorder.Take(12).Select((value, i) => i % 3 == 0 ? reorder[0] : value).ToArray();
     string[] boundary = Enumerable.Range(0, 257).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    string[] anchors = Enumerable.Range(0, 160).Select(i => $"anchor-{i:D3}-" + new string('q', 80)).ToArray();
+    string[] anchorInsert = anchors.Take(10).Concat(["insert-one"]).Concat(anchors.Skip(10).Take(100))
+        .Concat(["insert-two"]).Concat(anchors.Skip(110)).ToArray();
+    string[] anchorMixed = anchors.Take(10).Concat(["insert-one"]).Concat(anchors.Skip(10).Take(80))
+        .Concat(anchors.Skip(91).Take(19)).Concat(["insert-two"]).Concat(anchors.Skip(110)).ToArray();
+    string[] anchorDuplicates = anchors.Select((x, i) => i % 4 == 0 ? "duplicate" : x).ToArray();
+    string[] anchorDuplicateEdits = anchorDuplicates.Take(10).Concat(["insert-one"])
+        .Concat(anchorDuplicates.Skip(10).Take(100)).Concat(["insert-two"]).Concat(anchorDuplicates.Skip(110)).ToArray();
+    string[] anchorUnmatched = Enumerable.Range(0, 160).Select(i => $"unmatched-{i:D3}-" + new string('z', 80)).ToArray();
+    string[] anchorOverLimit = Enumerable.Range(0, 600).Select(i => $"over-{i:D3}-" + new string('z', 80)).ToArray();
+    string[] anchorAllDuplicates = Enumerable.Repeat("duplicate", 160).ToArray();
+    string[] anchorBoundary = Enumerable.Range(0, 520).Select(i => $"boundary-{i:D3}-" + new string('b', 60)).ToArray();
+    string[] anchorLargeValues = Enumerable.Range(0, 50).Select(i => $"large-{i:D2}-" + new string('L', 6000)).ToArray();
+    static IEnumerable<string> Dispersed(IEnumerable<string> source, int secondIndex)
+    {
+        string[] values = source.ToArray();
+        return values.Take(1).Concat(["new"]).Concat(values.Skip(1).Take(secondIndex - 1))
+            .Concat(["new2"]).Concat(values.Skip(secondIndex));
+    }
     static string Wrap(IEnumerable<string> items) => JsonSerializer.Serialize(new { items });
 
     static (string Before, string After) ReorderAndEditRecords(
@@ -474,6 +517,11 @@ static EvaluationCase[] CreateCases(int seed)
     return
     [
         new("text-separated-escaped-utf16", [JsonSerializer.Serialize(textBefore), JsonSerializer.Serialize(textAfter)]),
+        new("text-four-edits-escaped-utf16", [JsonSerializer.Serialize(multiBefore), JsonSerializer.Serialize(multiAfter)]),
+        new("text-four-edits-reverse", [JsonSerializer.Serialize(multiAfter), JsonSerializer.Serialize(multiBefore)]),
+        new("text-four-edits-repetitive", [JsonSerializer.Serialize(repetitiveMultiBefore), JsonSerializer.Serialize(repetitiveMultiAfter)]),
+        new("text-four-edits-short-regions", [JsonSerializer.Serialize(shortRegionsBefore), JsonSerializer.Serialize(shortRegionsAfter)]),
+        new("text-many-separated-two-edits", [manySeparatedBefore, manySeparatedAfter]),
         new("text-repeated-16000", [JsonSerializer.Serialize(adversarialBefore), JsonSerializer.Serialize(adversarialAfter)]),
         new("text-unrelated-16000", [JsonSerializer.Serialize(unrelatedBefore), JsonSerializer.Serialize(unrelatedAfter)]),
         new("text-short-common-16064", [JsonSerializer.Serialize(shortCommonBefore), JsonSerializer.Serialize(shortCommonAfter)]),
@@ -492,6 +540,36 @@ static EvaluationCase[] CreateCases(int seed)
         new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
         new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
         new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
+        new("nested-copy-sibling-edit", [nestedBefore, nestedAfter]),
+        new("nested-copy-array-source", [nestedArrayBefore, nestedArrayAfter]),
+        new("nested-copy-escaped-object-null", [nestedObjectBefore, nestedObjectAfter.ToJsonString()]),
+        new("nested-copy-shifted-array", [nestedArrayBefore, shiftedArrayAfter]),
+        new("nested-copy-unique-wide", [nestedUniqueBefore, nestedUniqueAfter]),
+        new("nested-copy-unique-bounded", [nestedBoundedBefore, nestedBoundedAfter]),
+        new("nested-copy-changed-source", [nestedBefore, JsonSerializer.Serialize(new { container = new { branch = new { source = "changed", other = 1 } }, keep = true, copy = large })]),
+        new("new-copy-properties", ["{}", JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = large, ["second"] = large, ["third"] = large
+        })]),
+        new("new-copy-object", ["{}", JsonSerializer.Serialize(new
+        {
+            first = new { text = large, items = new[] { 1, 2 } },
+            second = new { text = large, items = new[] { 1, 2 } }
+        })]),
+        new("new-copy-small", ["{}", """{"first":"small","second":"small"}"""]),
+        new("new-copy-unique", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 12)
+            .ToDictionary(i => $"new-{i}", i => large + i))]),
+        new("new-copy-over-operation-limit", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 18)
+            .ToDictionary(i => $"new-{i}", i => large))]),
+        new("new-copy-array-insertions", [
+            JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") }),
+            JsonSerializer.Serialize(new { items = new[] { large, large }.Concat(Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) })]),
+        new("new-copy-source-then-array", [
+            JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") }),
+            JsonSerializer.Serialize(new Dictionary<string, object> { ["new/~source"] = large,
+                ["items"] = new[] { large, large }.Concat(Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) })]),
+        new("new-copy-unique-bounded", ["{}", JsonSerializer.Serialize(Enumerable.Range(0, 8)
+            .ToDictionary(i => $"new-{i}", i => large + i))]),
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
@@ -514,6 +592,17 @@ static EvaluationCase[] CreateCases(int seed)
         new("array-mixed-edits", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(mixed)]),
         new("array-adversarial-unmatched", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(adversarial)]),
         new("array-above-alignment-limit", [JsonSerializer.Serialize(oversized), JsonSerializer.Serialize(oversized.Reverse())]),
+        new("anchor-dispersed-insert-160", [Wrap(anchors), Wrap(anchorInsert)]),
+        new("anchor-dispersed-remove-160", [Wrap(anchorInsert), Wrap(anchors)]),
+        new("anchor-mixed-160", [Wrap(anchors), Wrap(anchorMixed)]),
+        new("anchor-duplicates-160", [Wrap(anchorDuplicates), Wrap(anchorDuplicateEdits)]),
+        new("anchor-unmatched-160", [Wrap(anchors), Wrap(anchorUnmatched)]),
+        new("anchor-reverse-160", [Wrap(anchors), Wrap(anchors.Reverse())]),
+        new("anchor-all-duplicates-160", [Wrap(anchorAllDuplicates), Wrap(anchorAllDuplicates.Take(10).Concat(["new"]).Concat(anchorAllDuplicates.Skip(10).Take(100)).Concat(["new2"]).Concat(anchorAllDuplicates.Skip(110)))]),
+        new("anchor-region-512", [Wrap(anchorBoundary.Take(512)), Wrap(Dispersed(anchorBoundary.Take(512), 511))]),
+        new("anchor-region-514", [Wrap(anchorBoundary.Take(514)), Wrap(Dispersed(anchorBoundary.Take(514), 513))]),
+        new("anchor-fingerprint-budget", [Wrap(anchorLargeValues), Wrap(Dispersed(anchorLargeValues, 49))]),
+        new("anchor-over-limit-600", [Wrap(anchorOverLimit), Wrap(anchorOverLimit.Take(10).Concat(["new"]).Concat(anchorOverLimit.Skip(10).Take(500)).Concat(["new2"]).Concat(anchorOverLimit.Skip(510)))]),
         new("array-small-duplicates-null", ["""[null,"same","same","old",null]""", """["same",null,"new","same",null]"""]),
         new("reorder-forward-block", [Wrap(reorder), Wrap(reorder.Skip(4).Concat(reorder.Take(4)))]),
         new("reorder-backward-block", [Wrap(reorder), Wrap(reorder.TakeLast(4).Concat(reorder.SkipLast(4)))]),
