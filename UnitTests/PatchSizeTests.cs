@@ -79,6 +79,49 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
+    public void MultipleSeparatedEditsUseSmallerSurrogateSafeDiffs()
+    {
+        string[] regions = Enumerable.Range(0, 3)
+            .Select(region => string.Concat(Enumerable.Range(0, 120).Select(i => $"r{region}-{i:D3}-😀-\\-\";"))).ToArray();
+        string before = "old-😀" + regions[0] + "remove-this" + regions[1] + "old-middle" + regions[2] + "old-end";
+        string after = "new-😁-long" + regions[0] + regions[1] + "new" + regions[2] + "new-end";
+
+        foreach ((string from, string to) in new[] { (before, after), (after, before) })
+        foreach (bool indented in new[] { false, true })
+        {
+            string original = JsonSerializer.Serialize(from);
+            string modified = JsonSerializer.Serialize(to);
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.HasCount(4, operations);
+            string current = original;
+            int previousStart = int.MaxValue;
+            foreach (JsonNode? operation in operations)
+            {
+                Assert.AreEqual("td", operation!["op"]!.GetValue<string>());
+                string text = JsonNode.Parse(current)!.GetValue<string>();
+                int start = operation["v"]!["s"]!.GetValue<int>();
+                int end = start + operation["v"]!["dl"]!.GetValue<int>();
+                Assert.IsLessThan(previousStart, start);
+                Assert.IsFalse(start > 0 && start < text.Length && char.IsHighSurrogate(text[start - 1]) && char.IsLowSurrogate(text[start]));
+                Assert.IsFalse(end > 0 && end < text.Length && char.IsHighSurrogate(text[end - 1]) && char.IsLowSurrogate(text[end]));
+                current = JsonMorph.ApplyPatch(current, new JsonArray(operation.DeepClone()).ToJsonString(), false);
+                previousStart = start;
+            }
+            Assert.AreEqual(to, JsonNode.Parse(current)!.GetValue<string>());
+
+            var options = new JsonSerializerOptions { WriteIndented = indented };
+            var replace = new JsonArray(new JsonObject { ["op"] = "rp", ["p"] = "", ["v"] = to });
+            var single = new JsonArray(new JsonObject
+            {
+                ["op"] = "td", ["p"] = "", ["v"] = new JsonObject { ["s"] = 0, ["dl"] = from.Length, ["it"] = to }
+            });
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(replace.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(single.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
+        }
+    }
+
+    [TestMethod]
     public void NullIsNotUsedAsCopySource()
     {
         const string original = """{"source":null,"other":0}""";
