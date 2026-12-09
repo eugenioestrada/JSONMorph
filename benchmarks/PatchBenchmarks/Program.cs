@@ -360,6 +360,10 @@ static EvaluationCase[] CreateCases(int seed)
         .Concat(["another-value"]).Concat(alignmentValues.Skip(14)).ToArray();
     string[] adversarial = Enumerable.Range(0, 32).Select(index => $"unmatched-{index:D2}").ToArray();
     string[] oversized = Enumerable.Range(0, 80).Select(index => $"large-{index:D2}-{new string('x', 40)}").ToArray();
+    string[] reorder = Enumerable.Range(0, 40).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    string[] duplicates = reorder.Take(12).Select((value, i) => i % 3 == 0 ? reorder[0] : value).ToArray();
+    string[] boundary = Enumerable.Range(0, 257).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    static string Wrap(IEnumerable<string> items) => JsonSerializer.Serialize(new { items });
 
     return
     [
@@ -376,7 +380,15 @@ static EvaluationCase[] CreateCases(int seed)
         new("array-mixed-edits", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(mixed)]),
         new("array-adversarial-unmatched", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(adversarial)]),
         new("array-above-alignment-limit", [JsonSerializer.Serialize(oversized), JsonSerializer.Serialize(oversized.Reverse())]),
-        new("array-small-duplicates-null", ["""[null,"same","same","old",null]""", """["same",null,"new","same",null]"""])
+        new("array-small-duplicates-null", ["""[null,"same","same","old",null]""", """["same",null,"new","same",null]"""]),
+        new("reorder-forward-block", [Wrap(reorder), Wrap(reorder.Skip(4).Concat(reorder.Take(4)))]),
+        new("reorder-backward-block", [Wrap(reorder), Wrap(reorder.TakeLast(4).Concat(reorder.SkipLast(4)))]),
+        new("reorder-reverse", [Wrap(reorder), Wrap(reorder.Reverse())]),
+        new("reorder-duplicates", [Wrap(duplicates), Wrap(duplicates.Skip(3).Concat(duplicates.Take(3)))]),
+        new("reorder-small", [Wrap(reorder.Take(3)), Wrap(reorder.Take(3).Reverse())]),
+        new("reorder-boundary-256", [Wrap(boundary.Take(256)), Wrap(boundary.Take(256).Skip(4).Concat(boundary.Take(4)))]),
+        new("reorder-boundary-257", [Wrap(boundary), Wrap(boundary.Skip(4).Concat(boundary.Take(4)))]),
+        new("reorder-swap", [Wrap(reorder), Wrap(reorder.Take(19).Concat(new[] { reorder[20], reorder[19] }).Concat(reorder.Skip(21)))])
     ];
 }
 
