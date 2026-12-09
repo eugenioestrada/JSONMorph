@@ -210,6 +210,7 @@ public static class JsonMorph
 
         var collectedOperations = new List<JsonObject>();
         CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
+        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -223,6 +224,81 @@ public static class JsonMorph
 
         return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
     }
+
+    private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    {
+        const int maxSources = 16;
+        const int maxOperations = 16;
+        const int maxSourceCharacters = 65536;
+        const int minimumValueLength = 128;
+        if (original.ValueKind != JsonValueKind.Object || original.GetPropertyCount() > maxSources ||
+            operations.Count > maxOperations || !operations.Any(op => op[OpPropertyName]!.GetValue<string>() == AddOperationCode))
+        {
+            return;
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var sources = new List<(string Path, string RawValue)>();
+        int sourceCharacters = 0;
+        foreach (JsonProperty property in original.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                return;
+            if (property.Name.Length == 0 || property.Value.ValueKind == JsonValueKind.Null)
+                continue;
+
+            string sourcePath = AppendPath(string.Empty, property.Name);
+            bool touched = operations.Any(op =>
+                TouchesSource(op[PathPropertyName]!.GetValue<string>(), sourcePath) ||
+                (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                 TouchesSource(op[FromPropertyName]!.GetValue<string>(), sourcePath)));
+            if (touched)
+                continue;
+
+            string rawValue = property.Value.GetRawText();
+            int length = rawValue.Length;
+            if (length < minimumValueLength)
+                continue;
+            sourceCharacters += length;
+            if (sourceCharacters > maxSourceCharacters)
+                return;
+            sources.Add((sourcePath, rawValue));
+        }
+
+        if (sources.Count == 0)
+            return;
+
+        Dictionary<string, string>? sourceValues = null;
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != AddOperationCode ||
+                operation[ValuePropertyName] is not JsonNode value)
+                continue;
+
+            string serialized = value.ToJsonString();
+            if (serialized.Length < minimumValueLength)
+                continue;
+
+            if (sourceValues is null)
+            {
+                sourceValues = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach ((string sourcePath, string rawValue) in sources)
+                    sourceValues.TryAdd(rawValue, sourcePath);
+            }
+
+            string destination = operation[PathPropertyName]!.GetValue<string>();
+            if (sourceValues.TryGetValue(serialized, out string? matchingPath))
+            {
+                JsonObject copy = CreateCopyOperation(destination, matchingPath);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                    operations[i] = copy;
+            }
+        }
+    }
+
+    private static bool TouchesSource(string path, string sourcePath) =>
+        IsRootPath(path) || path == sourcePath || path.StartsWith(sourcePath + "/", StringComparison.Ordinal);
 
     private static JsonDocument ParseJsonDocument(string json, string parameterName)
     {
