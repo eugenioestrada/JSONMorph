@@ -85,7 +85,7 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
-    public void ChangedOrAmbiguousNestedSourcesAreNotCopied()
+    public void ChangedNestedSourceCanBeCopiedBeforeItsEdit()
     {
         string text = new('x', 500);
         string original = JsonSerializer.Serialize(new { box = new { source = text, nil = (string?)null }, keep = true });
@@ -93,7 +93,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, changed, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(changed), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -131,7 +131,7 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
-    public void ReplacedAncestorIsNotUsedAsNestedCopySource()
+    public void NestedSourceCanBeCopiedBeforeAncestorReplacement()
     {
         string text = new('x', 500);
         string original = JsonSerializer.Serialize(new { box = new { source = text, sibling = 0 }, keep = true });
@@ -139,7 +139,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -371,7 +371,7 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
-    public void ModifiedSourceAndArrayReplacementAreNotUsedAsCopies()
+    public void ModifiedSourceCanBeCopiedBeforeArrayReplacement()
     {
         string text = new('x', 500);
         string original = JsonSerializer.Serialize(new { source = text, items = new[] { "old" } });
@@ -379,7 +379,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
