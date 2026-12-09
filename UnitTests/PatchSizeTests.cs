@@ -481,6 +481,53 @@ public sealed class PatchSizeTests
                 Assert.IsTrue(JsonNode.DeepEquals(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))),
                     $"count={count}, iteration={iteration}, indented={indented}, patch={patch}");
             }
+
+        }
+    }
+
+    [TestMethod]
+    public void LargeArrayAnchorsHandleDispersedEditsAndDuplicates()
+    {
+        string[] values = Enumerable.Range(0, 160)
+            .Select(i => i % 4 == 0 ? "duplicate" : $"item-{i:D3}-{new string('x', 80)}").ToArray();
+        string[] changed = values.Take(10).Concat(["first"]).Concat(values.Skip(10).Take(100))
+            .Concat(["second"]).Concat(values.Skip(110)).ToArray();
+        string before = JsonSerializer.Serialize(new Dictionary<string, object> { ["a/~"] = values });
+        string after = JsonSerializer.Serialize(new Dictionary<string, object> { ["a/~"] = changed });
+
+        foreach (bool indented in new[] { false, true })
+        foreach ((string original, string modified) in new[] { (before, after), (after, before) })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.HasCount(2, JsonNode.Parse(patch)!.AsArray());
+            Assert.IsLessThan(250, Encoding.UTF8.GetByteCount(patch));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void LargeArrayAnchorsRoundTripRandomMixedEdits()
+    {
+        var random = new Random(20261209);
+        for (int iteration = 0; iteration < 30; iteration++)
+        {
+            var before = new JsonArray(Enumerable.Range(0, 100)
+                .Select(i => (JsonNode?)JsonValue.Create(i % 5 == 0 ? "duplicate" : $"value-{i:D3}")).ToArray());
+            var after = before.DeepClone().AsArray();
+            for (int edit = 0; edit < 6; edit++)
+            {
+                if (random.Next(2) == 0)
+                    after.RemoveAt(random.Next(after.Count));
+                else
+                    after.Insert(random.Next(after.Count + 1), JsonValue.Create($"new-{iteration}-{edit}"));
+            }
+            foreach (bool indented in new[] { false, true })
+            {
+                string original = before.ToJsonString();
+                string patch = JsonMorph.GeneratePatch(original, after.ToJsonString(), indented);
+                Assert.IsTrue(JsonNode.DeepEquals(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))),
+                    $"iteration={iteration}, indented={indented}, patch={patch}");
+            }
         }
     }
 }

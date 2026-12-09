@@ -42,6 +42,8 @@ public static class JsonMorph
     private const int MaxCompositeRenameCandidates = 8;
     private const int MaxArrayAlignmentCells = 1024;
     private const int MaxUnalignedArrayItems = 8;
+    private const int MaxAnchorArrayItems = 512;
+    private const int MaxAnchorFingerprintCharacters = 262144;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
     private const int MaxPatchDepth = 64;
 
@@ -585,6 +587,7 @@ public static class JsonMorph
         }
 
         List<JsonObject>? alignedOperations = TryAlignArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
+        alignedOperations ??= TryAnchorArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
         if (alignedOperations is not null &&
             CalculatePatchSize(alignedOperations, writeIndented) < CalculatePatchSize(operations, writeIndented))
         {
@@ -643,30 +646,106 @@ public static class JsonMorph
         if (!shiftedMatch)
             return null;
 
-        var operations = new List<JsonObject>();
-        source = 0;
-        target = 0;
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, matches, writeIndented);
+    }
+
+    private static List<JsonObject>? TryAnchorArray(
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented)
+    {
+        int originalCount = original.Count - prefix - suffix;
+        int modifiedCount = modified.Count - prefix - suffix;
+        if (originalCount < 2 || modifiedCount < 2 ||
+            (long)originalCount * modifiedCount <= MaxArrayAlignmentCells ||
+            originalCount > MaxAnchorArrayItems || modifiedCount > MaxAnchorArrayItems)
+            return null;
+
+        int characters = 0;
+        var sourceIndices = new Dictionary<NodeFingerprint, int>();
+        var targetIndices = new Dictionary<NodeFingerprint, int>();
+        bool IndexItems(List<JsonElement> items, int count, Dictionary<NodeFingerprint, int> indices)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var fingerprint = new NodeFingerprint(items[prefix + i]);
+                if (fingerprint.TextLength > MaxAnchorFingerprintCharacters - characters)
+                    return false;
+                characters += fingerprint.TextLength;
+                if (!indices.TryAdd(fingerprint, i))
+                    indices[fingerprint] = -1;
+            }
+            return true;
+        }
+        if (!IndexItems(original, originalCount, sourceIndices) || !IndexItems(modified, modifiedCount, targetIndices))
+            return null;
+
+        var matches = new List<(int Original, int Modified)>();
+        int lastSource = -1;
+        foreach (KeyValuePair<NodeFingerprint, int> target in targetIndices.OrderBy(item => item.Value))
+        {
+            if (target.Value < 0 || !sourceIndices.TryGetValue(target.Key, out int source) ||
+                source <= lastSource || !ElementsEqual(original[prefix + source], modified[prefix + target.Value]))
+                continue;
+            matches.Add((source, target.Value));
+            lastSource = source;
+        }
+
+        // Extend unique anchors with verified equal runs, including duplicates.
+        var expandedMatches = new List<(int Original, int Modified)>();
+        int previousSource = 0, previousTarget = 0;
         matches.Add((originalCount, modifiedCount));
         foreach ((int nextSource, int nextTarget) in matches)
         {
-            int paired = Math.Min(nextSource - source, nextTarget - target);
+            while (previousSource < nextSource && previousTarget < nextTarget &&
+                ElementsEqual(original[prefix + previousSource], modified[prefix + previousTarget]))
+                expandedMatches.Add((previousSource++, previousTarget++));
+            int endSource = nextSource, endTarget = nextTarget;
+            while (endSource > previousSource && endTarget > previousTarget &&
+                ElementsEqual(original[prefix + endSource - 1], modified[prefix + endTarget - 1]))
+            {
+                endSource--;
+                endTarget--;
+            }
+            while (endSource < nextSource)
+                expandedMatches.Add((endSource++, endTarget++));
+            if (nextSource < originalCount && nextTarget < modifiedCount)
+                expandedMatches.Add((nextSource, nextTarget));
+            previousSource = nextSource + 1;
+            previousTarget = nextTarget + 1;
+        }
+        if (!expandedMatches.Any(match => match.Original != match.Modified) ||
+            originalCount + modifiedCount - 2 * expandedMatches.Count > MaxUnalignedArrayItems)
+            return null;
+
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, expandedMatches, writeIndented);
+    }
+
+    private static List<JsonObject> BuildAlignedArrayOperations(
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int originalCount, int modifiedCount,
+        List<(int Original, int Modified)> matches, bool writeIndented)
+    {
+        var operations = new List<JsonObject>();
+        int sourceIndex = 0, targetIndex = 0;
+        matches.Add((originalCount, modifiedCount));
+        foreach ((int nextSource, int nextTarget) in matches)
+        {
+            int paired = Math.Min(nextSource - sourceIndex, nextTarget - targetIndex);
             for (int i = 0; i < paired; i++)
-                CollectDifferences(original[prefix + source + i], modified[prefix + target + i],
-                    AppendIndex(path, prefix + target + i), operations, writeIndented);
-            source += paired;
-            target += paired;
-            while (source < nextSource)
+                CollectDifferences(original[prefix + sourceIndex + i], modified[prefix + targetIndex + i],
+                    AppendIndex(path, prefix + targetIndex + i), operations, writeIndented);
+            sourceIndex += paired;
+            targetIndex += paired;
+            while (sourceIndex < nextSource)
             {
-                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix + target)));
-                source++;
+                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix + targetIndex)));
+                sourceIndex++;
             }
-            while (target < nextTarget)
+            while (targetIndex < nextTarget)
             {
-                operations.Add(CreateAddOperation(AppendIndex(path, prefix + target), ElementToNode(modified[prefix + target])));
-                target++;
+                operations.Add(CreateAddOperation(AppendIndex(path, prefix + targetIndex), ElementToNode(modified[prefix + targetIndex])));
+                targetIndex++;
             }
-            source++;
-            target++;
+            sourceIndex++;
+            targetIndex++;
         }
         return operations;
     }
@@ -1014,6 +1093,7 @@ public static class JsonMorph
         private readonly JsonValueKind _kind;
         private readonly string? _text;
         private readonly bool? _boolean;
+        public int TextLength => _text?.Length ?? 0;
 
         public NodeFingerprint(JsonElement element)
         {

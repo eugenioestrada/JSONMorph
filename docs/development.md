@@ -42,6 +42,23 @@ The harness loads each assembly in an isolated context and emits a JSON report c
 
 The corpus also exercises property renames, including large and small values, duplicates, escaped paths, null, existing destinations, and many unmatched properties. The report applies each generator's new patches with both supplied readers. These checks cover only the exact baseline and candidate DLLs provided; they do not establish compatibility with any other historical version. A failed cross-reader check is reported as a compatibility result rather than hidden or treated as a harness failure. Historical fixtures are independently replayed by both readers, both formatting modes are checked against exact expected output, and multi-patch fixtures are replayed one patch at a time. Historical fixtures marked as not reaching their intended document remain replay requirements: the report records that metadata and checks the historical expected output instead of rewriting or rejecting the old patch.
 
+### Large-array anchors experiment
+
+The generator can use unique, equality-verified anchors and equal runs around them when a trimmed array region exceeds the existing 1,024-cell alignment limit. Both trimmed sides are limited to 512 items, and fingerprint text to 262,144 characters combined. A fingerprint is materialized before the text budget is checked, so this is not a peak-memory bound. The monotonic greedy anchors are not an optimal alignment; duplicate-heavy, reordered, differently serialized equivalent objects, or more than eight unmatched elements can fall back to the existing strategy. Operations use existing patch types and are selected only if smaller in the requested format.
+
+On Windows 10.0.26340 and .NET 10.0.16, seed `20261209`, baseline `ce5d888` versus this change, two warmups and seven iterations yielded the following representative results (bytes are UTF-8; timings and allocations are per generation):
+
+| Case and format | Baseline → candidate bytes | Median ms | Managed bytes |
+|---|---:|---:|---:|
+| 160 items, dispersed insert, compact | 8,710 → 90 | 1.51 → 1.08 | 1,658,224 → 1,346,648 |
+| 160 items, dispersed insert, indented | 16,431 → 150 | 2.58 → 0.95 | 1,414,728 → 1,400,632 |
+| 160 items, mixed edits, compact | 7,503 → 118 | 1.77 → 0.84 | 1,495,448 → 1,241,576 |
+| 160 items, duplicates, compact | 10,846 → 90 | 1.72 → 0.60 | 1,478,168 → 1,210,720 |
+| 160 items, unmatched, compact | 15,552 → 15,552 | 1.61 → 0.62 | 1,366,648 → 1,451,496 |
+| Fingerprint budget exceeded, compact | 8,803 → 8,803 | 2.30 → 1.98 | 6,578,400 → 7,077,440 |
+
+Across 53 synthetic cases in each format, seven patches shrank and none grew; totals were 330,309 → 217,431 compact bytes and 441,667 → 256,869 indented bytes. All round trips and 898 historical replay checks passed. Candidate patches also reached the intended documents with the baseline reader and the actual `c041499` (1.1.0) and `fd3fb1b` (1.3.0) readers, for the cases and formats tested only. Timing varied substantially between repeated runs and should not be treated as a throughput guarantee. Allocations exclude peak memory and other threads; the unmatched and budget-exceeded cases show that this optimization can add overhead without improving size.
+
 By default, the harness replays both historical fixture files in `UnitTests\Fixtures`; an alternate fixture file or directory can be supplied as a third argument. An optional fourth argument loads an older reader DLL with the two-argument `ApplyPatch` API and reports its results for candidate patches, including whether each contains `cp`. A generated-patch round-trip failure or historical replay mismatch returns exit code 1. Cross-reader incompatibility is visible in the report but does not impose a compatibility policy. The corpus contains only synthetic data.
 
 Run the harness on the same machine and .NET runtime when comparing versions. Timings are sensitive to JIT, GC and system load; repeat runs and report the runtime and commits with results. Allocation counts are managed bytes allocated on the current thread, not peak memory or total process memory. The harness does not estimate peak memory and cannot substitute for application-specific profiling. Preserve any extra non-sensitive fixtures and record their provenance rather than presenting synthetic data as production data.

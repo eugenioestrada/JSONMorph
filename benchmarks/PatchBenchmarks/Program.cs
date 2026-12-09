@@ -431,6 +431,25 @@ static EvaluationCase[] CreateCases(int seed)
     string[] reorder = Enumerable.Range(0, 40).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
     string[] duplicates = reorder.Take(12).Select((value, i) => i % 3 == 0 ? reorder[0] : value).ToArray();
     string[] boundary = Enumerable.Range(0, 257).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    string[] anchors = Enumerable.Range(0, 160).Select(i => $"anchor-{i:D3}-" + new string('q', 80)).ToArray();
+    string[] anchorInsert = anchors.Take(10).Concat(["insert-one"]).Concat(anchors.Skip(10).Take(100))
+        .Concat(["insert-two"]).Concat(anchors.Skip(110)).ToArray();
+    string[] anchorMixed = anchors.Take(10).Concat(["insert-one"]).Concat(anchors.Skip(10).Take(80))
+        .Concat(anchors.Skip(91).Take(19)).Concat(["insert-two"]).Concat(anchors.Skip(110)).ToArray();
+    string[] anchorDuplicates = anchors.Select((x, i) => i % 4 == 0 ? "duplicate" : x).ToArray();
+    string[] anchorDuplicateEdits = anchorDuplicates.Take(10).Concat(["insert-one"])
+        .Concat(anchorDuplicates.Skip(10).Take(100)).Concat(["insert-two"]).Concat(anchorDuplicates.Skip(110)).ToArray();
+    string[] anchorUnmatched = Enumerable.Range(0, 160).Select(i => $"unmatched-{i:D3}-" + new string('z', 80)).ToArray();
+    string[] anchorOverLimit = Enumerable.Range(0, 600).Select(i => $"over-{i:D3}-" + new string('z', 80)).ToArray();
+    string[] anchorAllDuplicates = Enumerable.Repeat("duplicate", 160).ToArray();
+    string[] anchorBoundary = Enumerable.Range(0, 520).Select(i => $"boundary-{i:D3}-" + new string('b', 60)).ToArray();
+    string[] anchorLargeValues = Enumerable.Range(0, 50).Select(i => $"large-{i:D2}-" + new string('L', 6000)).ToArray();
+    static IEnumerable<string> Dispersed(IEnumerable<string> source, int secondIndex)
+    {
+        string[] values = source.ToArray();
+        return values.Take(1).Concat(["new"]).Concat(values.Skip(1).Take(secondIndex - 1))
+            .Concat(["new2"]).Concat(values.Skip(secondIndex));
+    }
     static string Wrap(IEnumerable<string> items) => JsonSerializer.Serialize(new { items });
 
     return
@@ -476,6 +495,17 @@ static EvaluationCase[] CreateCases(int seed)
         new("array-mixed-edits", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(mixed)]),
         new("array-adversarial-unmatched", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(adversarial)]),
         new("array-above-alignment-limit", [JsonSerializer.Serialize(oversized), JsonSerializer.Serialize(oversized.Reverse())]),
+        new("anchor-dispersed-insert-160", [Wrap(anchors), Wrap(anchorInsert)]),
+        new("anchor-dispersed-remove-160", [Wrap(anchorInsert), Wrap(anchors)]),
+        new("anchor-mixed-160", [Wrap(anchors), Wrap(anchorMixed)]),
+        new("anchor-duplicates-160", [Wrap(anchorDuplicates), Wrap(anchorDuplicateEdits)]),
+        new("anchor-unmatched-160", [Wrap(anchors), Wrap(anchorUnmatched)]),
+        new("anchor-reverse-160", [Wrap(anchors), Wrap(anchors.Reverse())]),
+        new("anchor-all-duplicates-160", [Wrap(anchorAllDuplicates), Wrap(anchorAllDuplicates.Take(10).Concat(["new"]).Concat(anchorAllDuplicates.Skip(10).Take(100)).Concat(["new2"]).Concat(anchorAllDuplicates.Skip(110)))]),
+        new("anchor-region-512", [Wrap(anchorBoundary.Take(512)), Wrap(Dispersed(anchorBoundary.Take(512), 511))]),
+        new("anchor-region-514", [Wrap(anchorBoundary.Take(514)), Wrap(Dispersed(anchorBoundary.Take(514), 513))]),
+        new("anchor-fingerprint-budget", [Wrap(anchorLargeValues), Wrap(Dispersed(anchorLargeValues, 49))]),
+        new("anchor-over-limit-600", [Wrap(anchorOverLimit), Wrap(anchorOverLimit.Take(10).Concat(["new"]).Concat(anchorOverLimit.Skip(10).Take(500)).Concat(["new2"]).Concat(anchorOverLimit.Skip(510)))]),
         new("array-small-duplicates-null", ["""[null,"same","same","old",null]""", """["same",null,"new","same",null]"""]),
         new("reorder-forward-block", [Wrap(reorder), Wrap(reorder.Skip(4).Concat(reorder.Take(4)))]),
         new("reorder-backward-block", [Wrap(reorder), Wrap(reorder.TakeLast(4).Concat(reorder.SkipLast(4)))]),
