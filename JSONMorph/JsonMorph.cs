@@ -216,7 +216,8 @@ public static class JsonMorph
 
         var collectedOperations = new List<JsonObject>();
         CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
-        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
+        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented, originalJson.Length <= 65536);
+        UseNewStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -231,7 +232,7 @@ public static class JsonMorph
         return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
     }
 
-    private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented, bool searchNested)
     {
         const int maxSources = 16;
         const int maxOperations = 16;
@@ -271,10 +272,8 @@ public static class JsonMorph
             sources.Add((sourcePath, rawValue));
         }
 
-        if (sources.Count == 0)
-            return;
-
         Dictionary<string, string>? sourceValues = null;
+        Dictionary<string, string>? nestedValues = null;
         for (int i = 0; i < operations.Count; i++)
         {
             JsonObject operation = operations[i];
@@ -298,6 +297,19 @@ public static class JsonMorph
             {
                 JsonObject copy = CreateCopyOperation(destination, matchingPath);
                 if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                {
+                    operations[i] = copy;
+                    continue;
+                }
+            }
+
+            if (!searchNested)
+                continue;
+            nestedValues ??= FindStableNestedSources(original, operations);
+            if (nestedValues.TryGetValue(serialized, out matchingPath))
+            {
+                JsonObject copy = CreateCopyOperation(destination, matchingPath);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
                     operations[i] = copy;
             }
         }
@@ -305,6 +317,120 @@ public static class JsonMorph
 
     private static bool TouchesSource(string path, string sourcePath) =>
         IsRootPath(path) || path == sourcePath || path.StartsWith(sourcePath + "/", StringComparison.Ordinal);
+
+    private static Dictionary<string, string> FindStableNestedSources(JsonElement original, List<JsonObject> operations)
+    {
+        const int maxNodes = 128;
+        const int maxDepth = 8;
+        const int maxCharacters = 65536;
+        const int minimumValueLength = 128;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!original.EnumerateObject().Any(property =>
+            property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+            return result;
+        var pending = new Stack<(JsonElement Element, string Path, int Depth)>();
+        pending.Push((original, string.Empty, 0));
+        int nodes = 0, characters = 0;
+        while (pending.Count > 0 && nodes < maxNodes && characters < maxCharacters)
+        {
+            (JsonElement element, string path, int depth) = pending.Pop();
+            nodes++;
+            if (depth >= 2 && element.ValueKind != JsonValueKind.Null &&
+                !operations.Any(op => PathIntersects(op[PathPropertyName]!.GetValue<string>(), path) ||
+                    (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                     PathIntersects(op[FromPropertyName]!.GetValue<string>(), path))))
+            {
+                string raw = element.GetRawText();
+                characters += raw.Length;
+                if (characters > maxCharacters)
+                    break;
+                if (raw.Length >= minimumValueLength && !HasDuplicateProperties(element))
+                    result.TryAdd(raw, path);
+            }
+
+            if (depth >= maxDepth)
+                continue;
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.GetPropertyCount() > maxNodes - nodes - pending.Count)
+                    continue;
+                var properties = element.EnumerateObject().ToArray();
+                if (properties.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != properties.Length)
+                    continue;
+                foreach (JsonProperty property in properties)
+                    if (property.Name.Length != 0)
+                        pending.Push((property.Value, AppendPath(path, property.Name), depth + 1));
+            }
+            else if (element.ValueKind == JsonValueKind.Array &&
+                element.GetArrayLength() <= maxNodes - nodes - pending.Count &&
+                !operations.Any(op => PathIntersects(op[PathPropertyName]!.GetValue<string>(), path) ||
+                    (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                     PathIntersects(op[FromPropertyName]!.GetValue<string>(), path))))
+            {
+                for (int i = 0; i < element.GetArrayLength(); i++)
+                    pending.Push((element[i], AppendIndex(path, i), depth + 1));
+            }
+        }
+        return result;
+    }
+
+    private static bool PathIntersects(string first, string second) =>
+        TouchesSource(first, second) || TouchesSource(second, first);
+
+    private static void UseNewStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    {
+        const int maxOperations = 8;
+        const int maxValueCharacters = 32768;
+        const int minimumValueLength = 128;
+        if (original.ValueKind != JsonValueKind.Object || original.GetPropertyCount() > 16 || operations.Count > maxOperations ||
+            operations.Count(op => op[OpPropertyName]!.GetValue<string>() == AddOperationCode) < 2)
+            return;
+
+        var existingPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in original.EnumerateObject())
+            if (!existingPaths.Add(AppendPath(string.Empty, property.Name)))
+                return;
+
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        int valueCharacters = 0;
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != AddOperationCode ||
+                operation[ValuePropertyName] is not JsonNode value)
+                continue;
+
+            string destination = operation[PathPropertyName]!.GetValue<string>();
+            bool newProperty = destination.Length > 1 && destination.LastIndexOf('/') == 0 &&
+                !existingPaths.Contains(destination);
+            if (!newProperty && sources.Count == 0)
+                continue;
+
+            string serialized = value.ToJsonString();
+            valueCharacters += serialized.Length;
+            if (valueCharacters > maxValueCharacters)
+                return;
+            if (serialized.Length < minimumValueLength)
+                continue;
+
+            if (sources.TryGetValue(serialized, out string? source))
+            {
+                JsonObject copy = CreateCopyOperation(destination, source);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                    operations[i] = copy;
+                continue;
+            }
+
+            if (!newProperty)
+                continue;
+            bool touched = operations.Where((_, index) => index != i).Any(op =>
+                TouchesSource(op[PathPropertyName]!.GetValue<string>(), destination) ||
+                (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                 TouchesSource(op[FromPropertyName]!.GetValue<string>(), destination)));
+            if (!touched)
+                sources.TryAdd(serialized, destination);
+        }
+    }
 
     private static JsonDocument ParseJsonDocument(string json, string parameterName)
     {
@@ -1223,8 +1349,43 @@ public static class JsonMorph
         int textDiffSize = CalculatePatchSize(new[] { textDiffOperation }, writeIndented);
         int replaceSize = CalculatePatchSize(new[] { replaceOperation }, writeIndented);
         List<JsonObject>? split = TrySplitTextDiff(path, original, modified, prefixLength, suffixLength);
-        if (split is not null && CalculatePatchSize(split, writeIndented) < Math.Min(textDiffSize, replaceSize))
+        int splitSize = split is null ? int.MaxValue : CalculatePatchSize(split, writeIndented);
+        if (split is not null && splitSize < Math.Min(textDiffSize, replaceSize))
         {
+            const int maxOperations = 4;
+            while (split.Count < maxOperations)
+            {
+                List<JsonObject>? best = null;
+                int bestSize = splitSize;
+                for (int i = 0; i < split.Count; i++)
+                {
+                    JsonObject payload = split[i][ValuePropertyName]!.AsObject();
+                    int start = payload[TextDiffStartPropertyName]!.GetValue<int>();
+                    int length = payload[TextDiffDeleteLengthPropertyName]!.GetValue<int>();
+                    string insertion = payload[TextDiffInsertTextPropertyName]!.GetValue<string>();
+                    if (length < 192 || insertion.Length < 192)
+                        continue;
+                    List<JsonObject>? nested = TrySplitTextDiff(path, original.Substring(start, length), insertion, 0, 0);
+                    if (nested is null)
+                        continue;
+                    foreach (JsonObject operation in nested)
+                        operation[ValuePropertyName]![TextDiffStartPropertyName] =
+                            operation[ValuePropertyName]![TextDiffStartPropertyName]!.GetValue<int>() + start;
+                    var candidate = new List<JsonObject>(split);
+                    candidate.RemoveAt(i);
+                    candidate.InsertRange(i, nested);
+                    int size = CalculatePatchSize(candidate, writeIndented);
+                    if (size < bestSize)
+                    {
+                        best = candidate;
+                        bestSize = size;
+                    }
+                }
+                if (best is null)
+                    break;
+                split = best;
+                splitSize = bestSize;
+            }
             foreach (JsonObject operation in split)
                 operations.Add(operation);
         }
