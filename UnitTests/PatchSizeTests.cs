@@ -399,7 +399,7 @@ public sealed class PatchSizeTests
             JsonArray operations = JsonNode.Parse(patch)!.AsArray();
             Assert.HasCount(2, operations);
             Assert.IsTrue(operations.All(op => op!["op"]!.GetValue<string>() == "td"));
-            Assert.IsTrue(operations[0]!["v"]!["s"]!.GetValue<int>() > operations[1]!["v"]!["s"]!.GetValue<int>());
+            Assert.IsGreaterThan(operations[1]!["v"]!["s"]!.GetValue<int>(), operations[0]!["v"]!["s"]!.GetValue<int>());
             Assert.AreEqual(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))!.GetValue<string>());
 
             var replacement = new JsonArray(new JsonObject { ["op"] = "rp", ["p"] = "", ["v"] = after });
@@ -408,8 +408,8 @@ public sealed class PatchSizeTests
                 ["op"] = "td", ["p"] = "", ["v"] = new JsonObject { ["s"] = 7, ["dl"] = before.Length - 7, ["it"] = after[7..] }
             });
             var options = new JsonSerializerOptions { WriteIndented = indented };
-            Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(replacement.ToJsonString(options)));
-            Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(singleDiff.ToJsonString(options)));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(replacement.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(singleDiff.ToJsonString(options)), Encoding.UTF8.GetByteCount(patch));
         }
     }
 
@@ -535,7 +535,7 @@ public sealed class PatchSizeTests
             int previousBytes = Encoding.UTF8.GetByteCount(previousPatch);
             int bytes = Encoding.UTF8.GetByteCount(patch);
             Console.WriteLine($"clear, indented={indented}: {previousBytes} -> {bytes} bytes");
-            Assert.IsTrue(bytes < previousBytes);
+            Assert.IsLessThan(previousBytes, bytes);
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, previousPatch))));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
             Assert.ThrowsExactly<InvalidOperationException>(() => JsonMorph.ApplyPatch("""{"Section":["other"],"Tag":["unchanged"]}""", patch, original));
@@ -570,7 +570,7 @@ public sealed class PatchSizeTests
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
             string oldPatch = historicalInsert.ToJsonString(new JsonSerializerOptions { WriteIndented = indented });
             Console.WriteLine($"insert, indented={indented}: {Encoding.UTF8.GetByteCount(oldPatch)} -> {Encoding.UTF8.GetByteCount(patch)} bytes");
-            Assert.IsTrue(Encoding.UTF8.GetByteCount(patch) < Encoding.UTF8.GetByteCount(oldPatch));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(oldPatch), Encoding.UTF8.GetByteCount(patch));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, oldPatch))));
             JsonArray operations = JsonNode.Parse(patch)!.AsArray();
             Assert.AreEqual(2, operations.Count);
@@ -582,7 +582,7 @@ public sealed class PatchSizeTests
             string reverse = JsonMorph.GeneratePatch(modified, original, indented);
             string oldReverse = historicalRemoval.ToJsonString(new JsonSerializerOptions { WriteIndented = indented });
             Console.WriteLine($"remove, indented={indented}: {Encoding.UTF8.GetByteCount(oldReverse)} -> {Encoding.UTF8.GetByteCount(reverse)} bytes");
-            Assert.IsTrue(Encoding.UTF8.GetByteCount(reverse) < Encoding.UTF8.GetByteCount(oldReverse));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(oldReverse), Encoding.UTF8.GetByteCount(reverse));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(original), JsonNode.Parse(JsonMorph.ApplyPatch(modified, oldReverse))));
             JsonArray removals = JsonNode.Parse(reverse)!.AsArray();
             Assert.AreEqual(2, removals.Count);
