@@ -222,6 +222,7 @@ public static class JsonMorph
         UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented, originalJson.Length <= 65536);
         UseNewStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
         UseCrossObjectMoves(originalDocument.RootElement, modifiedDocument.RootElement, collectedOperations, writeIndented);
+        UseCopiesBeforeOverwrite(originalDocument.RootElement, originalJson, modifiedJson.Length, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -380,6 +381,186 @@ public static class JsonMorph
 
     private static bool PathIntersects(string first, string second) =>
         TouchesSource(first, second) || TouchesSource(second, first);
+
+    private static void UseCopiesBeforeOverwrite(JsonElement original, string originalJson, int modifiedLength, List<JsonObject> operations, bool writeIndented)
+    {
+        const int maxOperations = 16, maxNodes = 128, maxCharacters = 65536, minimumLength = 128;
+        if (originalJson.Length > maxCharacters || modifiedLength > maxCharacters || operations.Count is < 2 or > maxOperations ||
+            !operations.Any(op => (op[OpPropertyName]!.GetValue<string>() is AddOperationCode or ReplaceOperationCode) &&
+                op[ValuePropertyName] is JsonNode value && value.ToJsonString().Length >= minimumLength) ||
+            HasDuplicateProperties(original))
+            return;
+
+        var sources = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var pending = new Stack<(JsonElement Element, string Path, int Depth)>();
+        pending.Push((original, string.Empty, 0));
+        int nodes = 0, characters = 0;
+        while (pending.Count > 0 && nodes++ < maxNodes)
+        {
+            (JsonElement element, string path, int depth) = pending.Pop();
+            if (path.Length > 0 && element.ValueKind != JsonValueKind.Null)
+            {
+                string raw = element.GetRawText();
+                characters += raw.Length;
+                if (characters > maxCharacters)
+                    return;
+                if (raw.Length >= minimumLength)
+                {
+                    string serialized = JsonNode.Parse(raw)!.ToJsonString();
+                    if (!sources.TryGetValue(serialized, out List<string>? paths))
+                        sources.Add(serialized, paths = new List<string>());
+                    paths.Add(path);
+                }
+            }
+            if (depth >= 8)
+                continue;
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty property in element.EnumerateObject())
+                    if (property.Name.Length != 0)
+                        pending.Push((property.Value, AppendPath(path, property.Name), depth + 1));
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                for (int i = 0; i < element.GetArrayLength() && pending.Count < maxNodes; i++)
+                    pending.Push((element[i], AppendIndex(path, i), depth + 1));
+            }
+            if (pending.Count > maxNodes)
+                return;
+        }
+
+        JsonNode? initial = JsonNode.Parse(originalJson);
+        string? baseline = null;
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            string kind = operation[OpPropertyName]!.GetValue<string>();
+            if (kind is not (AddOperationCode or ReplaceOperationCode) ||
+                operation[ValuePropertyName] is not JsonNode value ||
+                !sources.TryGetValue(value.ToJsonString(), out List<string>? paths))
+                continue;
+            string destination = operation[PathPropertyName]!.GetValue<string>();
+            if (!TryCopyLocation(initial, destination, out bool arrayDestination, out List<string> destinationArrays))
+                continue;
+            foreach (string source in paths)
+            {
+                if (PathIntersects(source, destination) ||
+                    !TryCopyLocation(initial, source, out _, out List<string> sourceArrays))
+                    continue;
+                int insertion = -1;
+                bool blocked = false;
+                for (int j = 0; j < i; j++)
+                {
+                    JsonObject earlier = operations[j];
+                    string earlierKind = earlier[OpPropertyName]!.GetValue<string>();
+                    string earlierPath = earlier[PathPropertyName]!.GetValue<string>();
+                    string? from = earlier[FromPropertyName]?.GetValue<string>();
+                    if (PathIntersects(earlierPath, source) ||
+                        (earlierKind == MoveOperationCode && from is not null && PathIntersects(from, source)))
+                    {
+                        insertion = j;
+                        break;
+                    }
+                }
+                if (insertion < 0)
+                    continue;
+                for (int j = insertion; j < i; j++)
+                {
+                    JsonObject crossed = operations[j];
+                    string crossedKind = crossed[OpPropertyName]!.GetValue<string>();
+                    string crossedPath = crossed[PathPropertyName]!.GetValue<string>();
+                    string? from = crossed[FromPropertyName]?.GetValue<string>();
+                    if (crossedKind is MoveOperationCode or ListDiffOperationCode ||
+                        PathIntersects(crossedPath, destination) ||
+                        (from is not null && PathIntersects(from, destination)) ||
+                        sourceArrays.Concat(destinationArrays).Any(array =>
+                            PathIntersects(crossedPath, array) || (from is not null && PathIntersects(from, array))))
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+                if (blocked)
+                    continue;
+
+                var replacement = new List<JsonObject> { CreateCopyOperation(destination, source) };
+                if (kind == ReplaceOperationCode && arrayDestination)
+                {
+                    int separator = destination.LastIndexOf('/');
+                    if (!int.TryParse(destination.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                        index == int.MaxValue)
+                        continue;
+                    replacement.Add(CreateRemoveOperation(destination[..(separator + 1)] + (index + 1).ToString(CultureInfo.InvariantCulture)));
+                }
+                if (CalculatePatchSize(replacement, writeIndented) >= CalculatePatchSize(new[] { operation }, writeIndented))
+                    continue;
+                var candidate = new List<JsonObject>(operations);
+                candidate.RemoveAt(i);
+                candidate.InsertRange(insertion, replacement);
+                if (CalculatePatchSize(candidate, writeIndented) >= CalculatePatchSize(operations, writeIndented))
+                    continue;
+
+                // Replay both plans so property order and legacy array insertion semantics remain unchanged.
+                if (!TryReplayGeneratedPlan(originalJson, operations, out baseline) ||
+                    !TryReplayGeneratedPlan(originalJson, candidate, out string? result) ||
+                    !string.Equals(baseline, result, StringComparison.Ordinal))
+                    continue;
+                operations.Clear();
+                operations.AddRange(candidate);
+                i = -1;
+                break;
+            }
+        }
+    }
+
+    private static bool TryCopyLocation(JsonNode? root, string path, out bool arrayDestination, out List<string> arrays)
+    {
+        arrays = new List<string>();
+        arrayDestination = false;
+        if (IsRootPath(path))
+            return false;
+        try
+        {
+            PathLocation location = ResolveParent(root, path);
+            arrayDestination = location.Parent is JsonArray;
+            int separator = path.LastIndexOf('/');
+            string parent = separator == 0 ? string.Empty : path[..separator];
+            while (true)
+            {
+                if (ResolveNode(root, parent) is JsonArray)
+                    arrays.Add(parent);
+                if (parent.Length == 0)
+                    break;
+                separator = parent.LastIndexOf('/');
+                parent = separator == 0 ? string.Empty : parent[..separator];
+            }
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReplayGeneratedPlan(string original, List<JsonObject> operations, out string? result)
+    {
+        try
+        {
+            JsonNode? root = JsonNode.Parse(original);
+            var array = new JsonArray();
+            foreach (JsonObject operation in operations)
+                array.Add(operation.DeepClone());
+            ApplyPatchOperations(ref root, array);
+            result = root?.ToJsonString() ?? "null";
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // An inapplicable baseline or candidate must retain the existing generator behavior.
+            result = null;
+            return false;
+        }
+    }
 
     private static void UseNewStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
     {

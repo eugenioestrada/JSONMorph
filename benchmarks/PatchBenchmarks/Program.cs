@@ -621,6 +621,18 @@ static EvaluationCase[] CreateCases(int seed)
         new("copy-large-repeated", [repeatedBefore, repeatedAfter]),
         new("copy-escaped-object-array", [escapedBefore, escapedAfter.ToJsonString()]),
         new("copy-source-modified-before-add", [changedSourceBefore, changedSourceAfter]),
+        new("h1-overwrite-existing", [
+            JsonSerializer.Serialize(new { source = large, destination = 0 }),
+            JsonSerializer.Serialize(new { source = false, destination = (object)large })]),
+        new("h1-array-replacement", [
+            JsonSerializer.Serialize(new { source = large, items = new object[] { 0, large + "keep" } }),
+            JsonSerializer.Serialize(new { source = false, items = new object[] { large, large + "keep" } })]),
+        new("h1-cycle", [
+            JsonSerializer.Serialize(new { a = large, b = new string('b', 4096) }),
+            JsonSerializer.Serialize(new { a = new string('b', 4096), b = large })]),
+        new("h1-shifted-array-barrier", [
+            JsonSerializer.Serialize(new { items = new[] { large, "tail" }, copy = 0 }),
+            JsonSerializer.Serialize(new { items = new[] { "new", large, "tail" }, copy = (object)large })]),
         new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
         new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
         new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
