@@ -8,6 +8,7 @@ JSONMorph emits a compact JSON representation that mirrors the spirit of RFC 690
 | ---- | -------- | ------- |
 | `rp` | replace  | Replace the item located at pointer `p` with value `v`. Requires the `v` member. |
 | `td` | textDiff | Apply an in-place modification to a string value. Payload must include `s`, `dl`, and `it`. |
+| `h5` | textRanges | Experimental versioned UTF-16 ranges and literals; opt-in generation only. |
 | `a`  | add      | Insert or set value `v` at pointer `p`. When `p` targets an array index equal to the array length, the value is appended. |
 | `rm` | remove   | Remove the item located at pointer `p`. Cannot include `v`. |
 | `mv` | move     | Move the value located at pointer `f` to pointer `p`. Requires the `f` member. |
@@ -31,6 +32,22 @@ Examples:
 The empty path (`""`) or root (`"/"`) refers to the root document. This legacy rule differs from JSON Pointer: `/` cannot address a root property with an empty name. A trailing empty segment is also ambiguous for generated target paths; the generator uses a safe ancestor replacement where possible. Do not reinterpret existing stored paths.
 
 ## Operation Shapes
+
+### Experimental text ranges
+
+Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists.
+
+```json
+{"op":"h5","p":"/text","v":{"version":1,"parts":[{"r":[3,2]},{"t":"!"},{"r":[0,3]}]}}
+```
+
+`p` identifies an existing string, including a root or array element, using the existing path rules. Each `r` is `[start, length]` in UTF-16 code units of the string at the time of this operation, not bytes or Unicode scalar values. Ranges may repeat or reorder; `t` is a literal string. Concatenating the parts replaces the target. An empty `parts` array produces an empty string. Version 1 accepts only `version` and `parts` in the payload and exactly one of `r` or `t` in each part. Ranges must have nonnegative starts, positive lengths, stay within the source and not split a surrogate pair; literals must be well-formed UTF-16. Unsupported versions and invalid payloads are rejected.
+
+Generation limits each source and target to 65,536 UTF-16 units, 256 parts, 16 candidates per eight-unit anchor, and one million total work units across the experimental generation pass. Exhaustion falls back to the default plan. Application limits each source and result to 65,536 units and each operation to 256 parts; across one `ApplyPatch` or `ApplyPatches` call it also limits H5 work to one million units and 4,096 parts. Exceeding an application limit throws `InvalidOperationException`. These limits apply only to H5, not historical operations. JSON parsing occurs before H5 validation; callers must separately bound untrusted document and patch sizes.
+
+Updated readers accept both H5 and historical patches with their existing semantics. Older readers reject H5; enable it only when all consumers understand it. Keep the original base: ranges are not merge instructions. H5 is experimental and may change before stabilization.
+
+**Synthetic measurement:** `dotnet run --project benchmarks\H5Benchmarks\H5Benchmarks.csproj -c Release` measures four deterministic synthetic pairs, 5 warmups and 100 iterations per case and format, with .NET 10 on Windows. The compact totals were 9,324 bytes default versus 3,317 opt-in; indented totals were 9,671 versus 4,009. Local and unrelated edits fell back; reordered and Unicode cases selected H5. Across the four compact cases, generation p50 was 0.039–0.133 ms default versus 0.256–0.530 ms opt-in, p95 0.066–0.150 versus 0.474–1.323 ms, and median allocations 68–168 KB versus 575–1,228 KB. Application p50 was 0.008–0.023 versus 0.007–0.024 ms, p95 0.008–0.029 versus 0.009–0.025 ms, with median allocations 14–60 KB versus 14–67 KB. These per-case ranges are not pooled percentiles; allocations are managed bytes per operation, not peak memory. Timing varies by machine and load, and synthetic cases do not establish savings or performance for real data.
 
 ### Replace
 
