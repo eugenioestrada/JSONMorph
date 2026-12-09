@@ -213,6 +213,8 @@ The generator compares UTF-8 bytes of serialized candidates with the requested c
 
 For arrays of at most 256 elements, reorder analysis also tries fixing elements from the end when the existing start-first sequence needs multiple moves. It stops if the alternative cannot use fewer moves, and chooses it only when the serialized patch is smaller. Forward `ld` moves use pre-removal destination indices, unlike `mv`; the existing readers' operation semantics are unchanged.
 
+For equal-length arrays containing 2–32 objects, the generator also considers moving objects before applying their local edits. It matches each object through unchanged top-level property values whose exact JSON text occurs once in each array; no property name, including `id`, is treated specially. Matches must form a complete, unambiguous one-to-one mapping. The generator emits moves first, then computes edits at the post-move indices, and keeps this candidate only when its serialized patch is strictly smaller. Duplicate or conflicting anchors, duplicate property names, objects over 16 properties or 4,096 raw characters, missing matches, and arrays outside the size bound fall back to the existing strategies. Because anchors compare raw JSON text, equivalent values with different escapes or whitespace may also fall back. This is a conservative size heuristic, not identity inference; it does not handle array insertions/removals in this candidate.
+
 For object properties, the generator may also substitute an existing `mv` for an equal-value removal and addition when its serialized patch is smaller. It only pairs a removed property with a newly created property in the same object; existing destinations are not rename targets. Ambiguous empty names, null values, and duplicate property names are excluded, and rename analysis is bounded. This is a size optimization, not an assertion that the author intended a rename. As with other generated patches, apply it to the original base.
 
 No operation code or application semantics changed. Persisted patches, including index-free array adds, retain their historical behavior. Newly generated patches can contain different existing operations, so an older reader can apply them only if it supports those codes and indexed paths. In particular, do not assume compatibility with a reader that predates `ld` or another emitted operation. Whole-array replacement, like other operations, is safe against a divergent base only when the caller uses the expected-base overload described above.
@@ -230,4 +232,13 @@ These are illustrative, not universal savings. Reproduce the fixtures, byte coun
 ```pwsh
 dotnet test UnitTests\UnitTests.csproj --filter FullyQualifiedName~PatchSizeTests --logger "console;verbosity=detailed"
 ```
+
+The reorder-plus-edit experiment compared baseline `ce5d888` with the candidate using the deterministic benchmark corpus (seed `20261209`), Release assemblies, .NET 10, and three repeated harness runs. The table shows medians of the runs' per-case generation medians; allocation figures are managed bytes per generation:
+
+| Case | Compact bytes | Compact ms | Compact allocations | Indented bytes | Indented ms | Indented allocations |
+| ---- | ------------: | ---------: | ------------------: | -------------: | ----------: | -------------------: |
+| 32 records, rotate 8 and edit each | 7,584 → 2,411 | 1.25 → 1.77 | 1,052,960 → 1,623,560 | 9,541 → 4,037 | 1.29 → 1.46 | 1,100,576 → 1,682,512 |
+| 12 records, rotate 3 and edit each | 2,864 → 887 | 0.45 → 0.53 | 404,336 → 618,968 | 3,621 → 1,498 | 0.48 → 0.64 | 422,392 → 641,120 |
+
+The 32-record and 12-record patches were respectively 68%/58% and 69%/59% smaller in compact/indented output. Generation allocations increased by roughly 50–55% in these positive cases; timings varied between runs and showed a small-case cost. Duplicate-anchor, ambiguous-anchor, and 257-element adversarial cases fell back, round-tripped, and did not change patch bytes. Across all 47 comparable cases, both formats had zero patch-size regressions, with two improvements. Candidate patches for all five reorder-plus-edit cases in both formats also replayed successfully through the actual historical `c041499` (1.1.0) reader. This bounded optimization trades extra work and allocations on eligible arrays for substantial output reductions in the measured mixed-change cases; measure representative application workloads before relying on its performance.
 

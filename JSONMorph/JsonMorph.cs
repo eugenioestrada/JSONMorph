@@ -42,6 +42,9 @@ public static class JsonMorph
     private const int MaxCompositeRenameCandidates = 8;
     private const int MaxArrayAlignmentCells = 1024;
     private const int MaxUnalignedArrayItems = 8;
+    private const int MaxPartialReorderAnalysisLength = 32;
+    private const int MaxPartialReorderObjectProperties = 16;
+    private const int MaxPartialReorderObjectCharacters = 4096;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
     private const int MaxPatchDepth = 64;
 
@@ -591,6 +594,129 @@ public static class JsonMorph
             operations.Clear();
             operations.AddRange(alignedOperations);
         }
+
+        List<JsonObject>? reorderedEdits = TryBuildReorderAndEditOperations(originalItems, modifiedItems, path, writeIndented);
+        if (reorderedEdits is not null &&
+            CalculatePatchSize(reorderedEdits, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(reorderedEdits);
+        }
+    }
+
+    private static List<JsonObject>? TryBuildReorderAndEditOperations(
+        List<JsonElement> original, List<JsonElement> modified, string path, bool writeIndented)
+    {
+        int count = original.Count;
+        if (count < 2 || count != modified.Count || count > MaxPartialReorderAnalysisLength)
+            return null;
+
+        var originalProperties = new (string Name, string RawValue)[count][];
+        var modifiedProperties = new (string Name, string RawValue)[count][];
+        for (int i = 0; i < count; i++)
+        {
+            if (!TryGetUniqueBoundedObjectProperties(original[i], out originalProperties[i]) ||
+                !TryGetUniqueBoundedObjectProperties(modified[i], out modifiedProperties[i]))
+                return null;
+        }
+
+        Dictionary<(string Name, string RawValue), int> sourceAnchors = IndexUniqueObjectProperties(originalProperties);
+        Dictionary<(string Name, string RawValue), int> targetAnchors = IndexUniqueObjectProperties(modifiedProperties);
+        var sourceToTarget = new int[count];
+        var targetToSource = new int[count];
+        Array.Fill(sourceToTarget, -1);
+        Array.Fill(targetToSource, -1);
+        foreach (KeyValuePair<(string Name, string RawValue), int> anchor in sourceAnchors)
+        {
+            if (anchor.Value < 0 || !targetAnchors.TryGetValue(anchor.Key, out int target) || target < 0)
+                continue;
+            if ((sourceToTarget[anchor.Value] >= 0 && sourceToTarget[anchor.Value] != target) ||
+                (targetToSource[target] >= 0 && targetToSource[target] != anchor.Value))
+                return null;
+            sourceToTarget[anchor.Value] = target;
+            targetToSource[target] = anchor.Value;
+        }
+
+        if (sourceToTarget.Contains(-1) || targetToSource.Contains(-1))
+            return null;
+
+        bool hasReorder = false;
+        for (int target = 0; target < count; target++)
+        {
+            if (targetToSource[target] != target)
+            {
+                hasReorder = true;
+                break;
+            }
+        }
+        if (!hasReorder)
+            return null;
+
+        var operations = new List<JsonObject>();
+        var workingSources = Enumerable.Range(0, count).ToList();
+        int moveCount = 0;
+        for (int target = 0; target < count; target++)
+        {
+            int source = targetToSource[target];
+            int current = workingSources.IndexOf(source);
+            if (current == target)
+                continue;
+
+            operations.Add(CreateMoveOperation(AppendIndex(path, target), AppendIndex(path, current)));
+            workingSources.RemoveAt(current);
+            workingSources.Insert(target, source);
+            moveCount++;
+        }
+
+        bool hasEdits = false;
+        for (int target = 0; target < count; target++)
+        {
+            JsonElement source = original[targetToSource[target]];
+            if (ElementsEqual(source, modified[target]))
+                continue;
+
+            hasEdits = true;
+            CollectDifferences(source, modified[target], AppendIndex(path, target), operations, writeIndented);
+        }
+
+        return moveCount > 0 && hasEdits ? operations : null;
+    }
+
+    private static bool TryGetUniqueBoundedObjectProperties(
+        JsonElement element, out (string Name, string RawValue)[] properties)
+    {
+        properties = [];
+        if (element.ValueKind != JsonValueKind.Object ||
+            element.GetPropertyCount() > MaxPartialReorderObjectProperties ||
+            element.GetRawText().Length > MaxPartialReorderObjectCharacters)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var collected = new List<(string Name, string RawValue)>();
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                return false;
+            collected.Add((property.Name, property.Value.GetRawText()));
+        }
+        properties = collected.ToArray();
+        return true;
+    }
+
+    private static Dictionary<(string Name, string RawValue), int> IndexUniqueObjectProperties(
+        (string Name, string RawValue)[][] propertiesByObject)
+    {
+        var indices = new Dictionary<(string Name, string RawValue), int>();
+        for (int index = 0; index < propertiesByObject.Length; index++)
+        {
+            foreach ((string name, string rawValue) in propertiesByObject[index])
+            {
+                var anchor = (name, rawValue);
+                if (!indices.TryAdd(anchor, index))
+                    indices[anchor] = -1;
+            }
+        }
+        return indices;
     }
 
     private static List<JsonObject>? TryAlignArray(
