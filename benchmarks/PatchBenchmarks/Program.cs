@@ -374,6 +374,22 @@ static EvaluationCase[] CreateCases(int seed)
         new("unicode-and-escaped-paths", [unicodeBefore, unicodeAfter]),
         new("sparse-nested-edits", [sparseBefore, sparseAfter]),
         new("patch-sequence", [sequenceStart, sequenceMiddle, sequenceEnd]),
+        new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
+            JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
+        new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
+        new("rename-nested-escaped-duplicates", [
+            JsonSerializer.Serialize(new { box = new Dictionary<string, object?> { ["old/~"] = new string('y', 512), ["duplicate"] = new string('y', 512), ["nil"] = null, [""] = "keep" }, keep = true }),
+            JsonSerializer.Serialize(new { box = new Dictionary<string, object?> { ["new/~"] = new string('y', 512), ["duplicate"] = new string('y', 512), ["nil"] = null, [""] = "keep" }, keep = true })]),
+        new("rename-existing-destination", ["""{"old":[1,2],"destination":[3],"keep":true}""",
+            """{"destination":[1,2],"keep":true}"""]),
+        new("rename-null", ["""{"old":null,"keep":true}""", """{"new":null,"keep":true}"""]),
+        new("rename-empty-name", ["""{"":"value","keep":true}""", """{"new":"value","keep":true}"""]),
+        new("rename-many-unmatched", [
+            JsonSerializer.Serialize(Enumerable.Range(0, 32).ToDictionary(i => $"old-{i}", i => new string((char)('a' + i % 26), 200) + i)),
+            JsonSerializer.Serialize(Enumerable.Range(0, 32).ToDictionary(i => $"new-{i}", i => new string((char)('A' + i % 26), 200) + i))]),
+        new("rename-many-unmatched-objects", [
+            JsonSerializer.Serialize(Enumerable.Range(0, 32).ToDictionary(i => $"old-{i}", i => new { value = new string('x', 200) + i })),
+            JsonSerializer.Serialize(Enumerable.Range(0, 32).ToDictionary(i => $"new-{i}", i => new { value = new string('x', 200) + (i + 32) }))]),
         new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""]),
         new("array-dispersed-insert", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(dispersed)]),
         new("array-dispersed-remove", [JsonSerializer.Serialize(dispersed), JsonSerializer.Serialize(alignmentValues)]),

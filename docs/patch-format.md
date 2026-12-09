@@ -210,6 +210,8 @@ The generator compares UTF-8 bytes of serialized candidates with the requested c
 
 For arrays of at most 256 elements, reorder analysis also tries fixing elements from the end when the existing start-first sequence needs multiple moves. It stops if the alternative cannot use fewer moves, and chooses it only when the serialized patch is smaller. Forward `ld` moves use pre-removal destination indices, unlike `mv`; the existing readers' operation semantics are unchanged.
 
+For object properties, the generator may also substitute an existing `mv` for an equal-value removal and addition when its serialized patch is smaller. It only pairs a removed property with a newly created property in the same object; existing destinations are not rename targets. Ambiguous empty names, null values, and duplicate property names are excluded, and rename analysis is bounded. This is a size optimization, not an assertion that the author intended a rename. As with other generated patches, apply it to the original base.
+
 No operation code or application semantics changed. Persisted patches, including index-free array adds, retain their historical behavior. Newly generated patches can contain different existing operations, so an older reader can apply them only if it supports those codes and indexed paths. In particular, do not assume compatibility with a reader that predates `ld` or another emitted operation. Whole-array replacement, like other operations, is safe against a divergent base only when the caller uses the expected-base overload described above.
 
 The following comparisons use the former generator at commit `fd3fb1b` and the same JSON inputs and formatting on both versions. Values are UTF-8 bytes, not operation counts:

@@ -38,6 +38,8 @@ public static class JsonMorph
     private const string ListDiffMoveToPropertyName = "t";
 
     private const int MaxReorderAnalysisLength = 256;
+    private const int MaxRenameCandidates = 32;
+    private const int MaxCompositeRenameCandidates = 8;
     private const int MaxArrayAlignmentCells = 1024;
     private const int MaxUnalignedArrayItems = 8;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
@@ -330,6 +332,9 @@ public static class JsonMorph
     private static void DiffObject(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented)
     {
         var processed = new HashSet<string>(StringComparer.Ordinal);
+        var added = new List<(JsonProperty Property, int Index)>();
+        var removed = new List<(JsonProperty Property, int Index)>();
+        bool duplicateNames = false;
         Dictionary<string, JsonElement>? originalProperties = null;
         if (original.GetPropertyCount() >= 32)
         {
@@ -342,7 +347,8 @@ public static class JsonMorph
 
         foreach (JsonProperty property in modified.EnumerateObject())
         {
-            processed.Add(property.Name);
+            if (!processed.Add(property.Name))
+                duplicateNames = true;
             string childPath = AppendPath(path, property.Name);
 
             bool found = originalProperties is null
@@ -354,16 +360,79 @@ public static class JsonMorph
             }
             else
             {
+                added.Add((property, operations.Count));
                 operations.Add(CreateAddOperation(childPath, ElementToNode(property.Value)));
             }
         }
 
+        HashSet<string>? originalNames = added.Count > 0 ? new HashSet<string>(StringComparer.Ordinal) : null;
         foreach (JsonProperty property in original.EnumerateObject())
         {
+            if (originalNames is not null && !originalNames.Add(property.Name))
+                duplicateNames = true;
             if (!processed.Contains(property.Name))
             {
+                removed.Add((property, operations.Count));
                 operations.Add(CreateRemoveOperation(AppendPath(path, property.Name)));
             }
+        }
+
+        if (duplicateNames || added.Count == 0 || removed.Count == 0 ||
+            added.Count > MaxRenameCandidates || removed.Count > MaxRenameCandidates)
+            return;
+
+        var moves = new Dictionary<int, JsonObject>();
+        var consumedRemovals = new HashSet<int>();
+        NodeFingerprint?[] fingerprints = removed.Select(item =>
+            item.Property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+                ? (NodeFingerprint?)null : new NodeFingerprint(item.Property.Value)).ToArray();
+        foreach ((JsonProperty destination, int addIndex) in added)
+        {
+            if (destination.Name.Length == 0 || destination.Value.ValueKind == JsonValueKind.Null)
+                continue;
+            if (destination.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array &&
+                (added.Count > MaxCompositeRenameCandidates || removed.Count > MaxCompositeRenameCandidates))
+                continue;
+            NodeFingerprint? destinationFingerprint = destination.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+                ? null : new NodeFingerprint(destination.Value);
+            for (int i = 0; i < removed.Count; i++)
+            {
+                (JsonProperty source, int removeIndex) = removed[i];
+                if (consumedRemovals.Contains(removeIndex) || source.Name.Length == 0 ||
+                    source.Value.ValueKind == JsonValueKind.Null ||
+                    (fingerprints[i].HasValue && destinationFingerprint.HasValue &&
+                        !fingerprints[i]!.Value.Equals(destinationFingerprint.Value)) ||
+                    !ElementsEqual(source.Value, destination.Value) ||
+                    HasDuplicateProperties(source.Value) || HasDuplicateProperties(destination.Value))
+                    continue;
+
+                JsonObject move = CreateMoveOperation(AppendPath(path, destination.Name), AppendPath(path, source.Name));
+                if (CalculatePatchSize(new[] { move }, writeIndented) >=
+                    CalculatePatchSize(new[] { operations[addIndex], operations[removeIndex] }, writeIndented))
+                    continue;
+
+                moves.Add(addIndex, move);
+                consumedRemovals.Add(removeIndex);
+                break;
+            }
+        }
+
+        if (moves.Count == 0)
+            return;
+
+        var candidate = new List<JsonObject>(operations.Count - consumedRemovals.Count);
+        for (int i = 0; i < operations.Count; i++)
+        {
+            if (moves.TryGetValue(i, out JsonObject? move))
+                candidate.Add(move);
+            else if (!consumedRemovals.Contains(i))
+                candidate.Add(operations[i]);
+        }
+
+        if (CalculatePatchSize(candidate, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(candidate);
         }
     }
 
