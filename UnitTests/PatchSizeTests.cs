@@ -103,6 +103,64 @@ public sealed class PatchSizeTests
     }
 
     [TestMethod]
+    [DataRow(2)]
+    [DataRow(4)]
+    public void ForwardBlockReorderUsesHistoricalMoveConventionsAndFewerBytes(int blockSize)
+    {
+        string[] values = Enumerable.Range(0, 20).Select(i => $"{i:D2}-{new string('x', 80)}").ToArray();
+        string original = JsonSerializer.Serialize(new { items = values });
+        string modified = JsonSerializer.Serialize(new { items = values.Skip(blockSize).Concat(values.Take(blockSize)) });
+        var greedyMoves = new JsonArray();
+        for (int i = 0; i < values.Length - blockSize; i++)
+            greedyMoves.Add(new JsonObject { ["f"] = i + blockSize, ["t"] = i });
+        var greedy = new JsonArray(new JsonObject
+        {
+            ["op"] = "ld",
+            ["p"] = "/items",
+            ["v"] = new JsonObject { ["m"] = greedyMoves }
+        });
+
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            string oldPatch = greedy.ToJsonString(new JsonSerializerOptions { WriteIndented = indented });
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(oldPatch), Encoding.UTF8.GetByteCount(patch));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, oldPatch))));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            if (operations[0]!["op"]!.GetValue<string>() == "ld")
+            {
+                int target = values.Length;
+                foreach (JsonNode? move in operations[0]!["v"]!["m"]!.AsArray())
+                    Assert.AreEqual(target--, move!["t"]!.GetValue<int>());
+            }
+            else
+            {
+                Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
+                Assert.AreEqual($"/items/{values.Length - 1}", operations[0]!["p"]!.GetValue<string>());
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ReorderDuplicatesAndLengthBoundaryRoundTripInBothDirections()
+    {
+        foreach (int length in new[] { 12, 256, 257 })
+        {
+            string[] values = Enumerable.Range(0, length)
+                .Select(i => $"{(length == 12 ? i % 5 : i):D3}-{new string('x', 60)}").ToArray();
+            string original = JsonSerializer.Serialize(new { items = values });
+            string modified = JsonSerializer.Serialize(new { items = values.Skip(4).Concat(values.Take(4)) });
+            foreach (bool indented in new[] { false, true })
+            foreach ((string before, string after) in new[] { (original, modified), (modified, original) })
+            {
+                string patch = JsonMorph.GeneratePatch(before, after, indented);
+                Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow("""{"~\/":[[1,2,3],[4,5]]}""", """{"~\/":[[1,3],[4,5,6,7]]}""")]
     [DataRow("""[1,1,2,2,3]""", """[1,7,8,1,2,2,3]""")]
     [DataRow("""{"items":["\u00e9","😀","quote\""]}""", """{"items":["😀","quote\"","\u00e9"]}""")]
