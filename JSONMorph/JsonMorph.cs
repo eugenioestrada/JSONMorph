@@ -687,26 +687,75 @@ public static class JsonMorph
             return false;
         }
 
+        List<JsonObject> best = CreateReorderOperations(path, moveList, writeIndented);
+        int bestSize = CalculatePatchSize(best, writeIndented);
+
+        if (moveList.Count > 1)
+        {
+            workingElements = new List<JsonElement>(original);
+            workingFingerprints = original.Select(element => new NodeFingerprint(element)).ToList();
+            var reverseMoves = new List<(int From, int To)>();
+            bool completed = true;
+            for (int targetIndex = modified.Count - 1; targetIndex >= 0; targetIndex--)
+            {
+                NodeFingerprint desiredFingerprint = new(modified[targetIndex]);
+                if (workingFingerprints[targetIndex].Equals(desiredFingerprint) &&
+                    ElementsEqual(workingElements[targetIndex], modified[targetIndex]))
+                {
+                    continue;
+                }
+
+                int currentIndex = FindMatchingIndex(workingElements, workingFingerprints, modified[targetIndex], desiredFingerprint, 0);
+                if (currentIndex < 0 || currentIndex >= targetIndex || reverseMoves.Count + 1 >= moveList.Count)
+                {
+                    completed = false;
+                    break;
+                }
+
+                JsonElement elementToMove = workingElements[currentIndex];
+                workingElements.RemoveAt(currentIndex);
+                workingFingerprints.RemoveAt(currentIndex);
+                workingElements.Insert(targetIndex, elementToMove);
+                workingFingerprints.Insert(targetIndex, desiredFingerprint);
+                reverseMoves.Add((currentIndex, targetIndex));
+            }
+
+            if (completed && reverseMoves.Count > 0)
+            {
+                List<JsonObject> alternative = CreateReorderOperations(path, reverseMoves, writeIndented);
+                if (CalculatePatchSize(alternative, writeIndented) < bestSize)
+                {
+                    best = alternative;
+                }
+            }
+        }
+
+        operations.AddRange(best);
+        return true;
+    }
+
+    private static List<JsonObject> CreateReorderOperations(string path, List<(int From, int To)> moveList, bool writeIndented)
+    {
         var moveOperations = new List<JsonObject>(moveList.Count);
         foreach ((int from, int to) in moveList)
         {
             moveOperations.Add(CreateMoveOperation(AppendIndex(path, to), AppendIndex(path, from)));
         }
 
-        JsonObject listDiffOperation = CreateListDiffOperation(path, moveList);
+        // ld destinations are indexed before removal; mv destinations are indexed after removal.
+        IReadOnlyList<(int From, int To)> listDiffMoves = moveList.Any(move => move.From < move.To)
+            ? moveList.Select(move => (move.From, move.From < move.To ? move.To + 1 : move.To)).ToList()
+            : moveList;
+        JsonObject listDiffOperation = CreateListDiffOperation(path, listDiffMoves);
         int aggregateMoveSize = CalculatePatchSize(moveOperations, writeIndented);
         int listDiffSize = CalculatePatchSize(new[] { listDiffOperation }, writeIndented);
 
         if (listDiffSize < aggregateMoveSize)
         {
-            operations.Add(listDiffOperation);
-        }
-        else
-        {
-            operations.AddRange(moveOperations);
+            return new List<JsonObject> { listDiffOperation };
         }
 
-        return true;
+        return moveOperations;
     }
 
     private static int FindMatchingIndex(List<JsonElement> workingElements, List<NodeFingerprint> fingerprints, JsonElement target, NodeFingerprint targetFingerprint, int startIndex)

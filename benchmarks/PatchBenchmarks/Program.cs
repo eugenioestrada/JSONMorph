@@ -352,6 +352,11 @@ static EvaluationCase[] CreateCases(int seed)
     string sequenceMiddle = """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""";
     string sequenceEnd = """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}""";
 
+    string[] reorder = Enumerable.Range(0, 40).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    string[] duplicates = reorder.Take(12).Select((value, i) => i % 3 == 0 ? reorder[0] : value).ToArray();
+    string[] boundary = Enumerable.Range(0, 257).Select(i => $"item-{i:D3}-" + new string('x', 64)).ToArray();
+    static string Wrap(IEnumerable<string> items) => JsonSerializer.Serialize(new { items });
+
     return
     [
         new("small-nested", ["""{"a":{"b":0},"keep":true}""", """{"a":{"b":1},"keep":true}"""]),
@@ -361,7 +366,15 @@ static EvaluationCase[] CreateCases(int seed)
         new("unicode-and-escaped-paths", [unicodeBefore, unicodeAfter]),
         new("sparse-nested-edits", [sparseBefore, sparseAfter]),
         new("patch-sequence", [sequenceStart, sequenceMiddle, sequenceEnd]),
-        new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""])
+        new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""]),
+        new("reorder-forward-block", [Wrap(reorder), Wrap(reorder.Skip(4).Concat(reorder.Take(4)))]),
+        new("reorder-backward-block", [Wrap(reorder), Wrap(reorder.TakeLast(4).Concat(reorder.SkipLast(4)))]),
+        new("reorder-reverse", [Wrap(reorder), Wrap(reorder.Reverse())]),
+        new("reorder-duplicates", [Wrap(duplicates), Wrap(duplicates.Skip(3).Concat(duplicates.Take(3)))]),
+        new("reorder-small", [Wrap(reorder.Take(3)), Wrap(reorder.Take(3).Reverse())]),
+        new("reorder-boundary-256", [Wrap(boundary.Take(256)), Wrap(boundary.Take(256).Skip(4).Concat(boundary.Take(4)))]),
+        new("reorder-boundary-257", [Wrap(boundary), Wrap(boundary.Skip(4).Concat(boundary.Take(4)))]),
+        new("reorder-swap", [Wrap(reorder), Wrap(reorder.Take(19).Concat(new[] { reorder[20], reorder[19] }).Concat(reorder.Skip(21)))])
     ];
 }
 
