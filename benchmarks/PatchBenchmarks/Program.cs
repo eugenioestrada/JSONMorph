@@ -597,9 +597,20 @@ static EvaluationCase[] CreateCases(int seed)
     (string Before, string After) reorderedEditedDuplicates = ReorderAndEditRecords(24, 5, 2, duplicateGroups: 6);
     (string Before, string After) reorderedEditedAmbiguous = ReorderAndEditRecords(24, 6, 1, removeAnchors: true);
     (string Before, string After) reorderedEditedOverLimit = ReorderAndEditRecords(257, 16, 1);
+    object?[] interior = Enumerable.Range(0, 24)
+        .Select(i => i == 5 ? null : (object?)new { id = i, data = new string((char)('a' + i % 20), 120) }).ToArray();
+    object?[] interiorBefore = Enumerable.Range(0, 5).Select(i => (object?)$"old-{i}")
+        .Concat(interior).Concat(Enumerable.Range(0, 5).Select(i => (object?)$"old-end-{i}")).ToArray();
+    object?[] interiorAfter = Enumerable.Range(0, 6).Select(i => (object?)$"new-{i}")
+        .Concat(interior).Concat(Enumerable.Range(0, 6).Select(i => (object?)$"new-end-{i}")).ToArray();
+    string h1Value = new('x', 2048);
 
     return
     [
+        new("h2-interior-root", [JsonSerializer.Serialize(interiorBefore), JsonSerializer.Serialize(interiorAfter)]),
+        new("h2-h1-copy", [
+            JsonSerializer.Serialize(new { source = (object)h1Value, items = interiorBefore.Skip(2).SkipLast(2).ToArray(), destination = (object)0 }),
+            JsonSerializer.Serialize(new { source = (object)false, items = interiorAfter.Skip(2).SkipLast(3).ToArray(), destination = (object)h1Value })]),
         new("text-separated-escaped-utf16", [JsonSerializer.Serialize(textBefore), JsonSerializer.Serialize(textAfter)]),
         new("text-four-edits-escaped-utf16", [JsonSerializer.Serialize(multiBefore), JsonSerializer.Serialize(multiAfter)]),
         new("text-four-edits-reverse", [JsonSerializer.Serialize(multiAfter), JsonSerializer.Serialize(multiBefore)]),

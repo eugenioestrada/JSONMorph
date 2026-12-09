@@ -47,6 +47,7 @@ public static class JsonMorph
     private const int MaxPartialReorderObjectCharacters = 4096;
     private const int MaxAnchorArrayItems = 512;
     private const int MaxAnchorFingerprintCharacters = 262144;
+    private const int MaxInteriorArrayCells = 65536;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
     private const int MaxPatchDepth = 64;
 
@@ -217,12 +218,19 @@ public static class JsonMorph
         using JsonDocument originalDocument = ParseJsonDocument(originalJson, nameof(originalJson));
         using JsonDocument modifiedDocument = ParseJsonDocument(modifiedJson, nameof(modifiedJson));
 
-        var collectedOperations = new List<JsonObject>();
-        CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
-        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented, originalJson.Length <= 65536);
-        UseNewStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
-        UseCrossObjectMoves(originalDocument.RootElement, modifiedDocument.RootElement, collectedOperations, writeIndented);
-        UseCopiesBeforeOverwrite(originalDocument.RootElement, originalJson, modifiedJson.Length, collectedOperations, writeIndented);
+        var context = new DiffContext(true);
+        List<JsonObject> collectedOperations = GenerateOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+            originalJson, modifiedJson.Length, writeIndented, context);
+        if (context.UsedInterior)
+        {
+            List<JsonObject> baseline = GenerateOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+                originalJson, modifiedJson.Length, writeIndented, new DiffContext(false));
+            if (CalculatePatchSize(collectedOperations, writeIndented) >= CalculatePatchSize(baseline, writeIndented) ||
+                !TryReplayGeneratedPlan(originalJson, baseline, out string? expected) ||
+                !TryReplayGeneratedPlan(originalJson, collectedOperations, out string? actual) ||
+                !string.Equals(expected, actual, StringComparison.Ordinal))
+                collectedOperations = baseline;
+        }
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -235,6 +243,24 @@ public static class JsonMorph
         }
 
         return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
+    }
+
+    private sealed class DiffContext(bool enableInterior)
+    {
+        public bool EnableInterior { get; } = enableInterior;
+        public bool UsedInterior { get; set; }
+    }
+
+    private static List<JsonObject> GenerateOperations(JsonElement original, JsonElement modified,
+        string originalJson, int modifiedLength, bool writeIndented, DiffContext context)
+    {
+        var collectedOperations = new List<JsonObject>();
+        CollectDifferences(original, modified, string.Empty, collectedOperations, writeIndented, context);
+        UseStableCopies(original, collectedOperations, writeIndented, originalJson.Length <= 65536);
+        UseNewStableCopies(original, collectedOperations, writeIndented);
+        UseCrossObjectMoves(original, modified, collectedOperations, writeIndented);
+        UseCopiesBeforeOverwrite(original, originalJson, modifiedLength, collectedOperations, writeIndented);
+        return collectedOperations;
     }
 
     private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented, bool searchNested)
@@ -629,7 +655,7 @@ public static class JsonMorph
         }
     }
 
-    private static void CollectDifferences(JsonElement? original, JsonElement? modified, string path, List<JsonObject> operations, bool writeIndented)
+    private static void CollectDifferences(JsonElement? original, JsonElement? modified, string path, List<JsonObject> operations, bool writeIndented, DiffContext context)
     {
         if (original.HasValue && modified.HasValue && ElementsEqual(original.Value, modified.Value))
         {
@@ -641,7 +667,7 @@ public static class JsonMorph
             modified.Value.ValueKind == JsonValueKind.Object)
         {
             var propertyOperations = new List<JsonObject>();
-            DiffObject(original.Value, modified.Value, path, propertyOperations, writeIndented);
+            DiffObject(original.Value, modified.Value, path, propertyOperations, writeIndented, context);
 
             if (propertyOperations.Count == 0)
             {
@@ -669,7 +695,7 @@ public static class JsonMorph
             modified.Value.ValueKind == JsonValueKind.Array)
         {
             var arrayOperations = new List<JsonObject>();
-            DiffArray(original.Value, modified.Value, path, arrayOperations, writeIndented);
+            DiffArray(original.Value, modified.Value, path, arrayOperations, writeIndented, context);
             List<JsonObject>? insertionOrRemoval = TryBuildArrayInsertionOrRemoval(original.Value, modified.Value, path);
             if (insertionOrRemoval is not null &&
                 CalculatePatchSize(insertionOrRemoval, writeIndented) < CalculatePatchSize(arrayOperations, writeIndented))
@@ -718,7 +744,7 @@ public static class JsonMorph
         }
     }
 
-    private static void DiffObject(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented)
+    private static void DiffObject(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented, DiffContext context)
     {
         var processed = new HashSet<string>(StringComparer.Ordinal);
         var added = new List<(JsonProperty Property, int Index)>();
@@ -745,7 +771,7 @@ public static class JsonMorph
                 : originalProperties.TryGetValue(property.Name, out originalValue);
             if (found)
             {
-                CollectDifferences(originalValue, property.Value, childPath, operations, writeIndented);
+                CollectDifferences(originalValue, property.Value, childPath, operations, writeIndented, context);
             }
             else
             {
@@ -809,7 +835,7 @@ public static class JsonMorph
         if (moves.Count == 0)
         {
             if (added.Count == 1 && removed.Count == 1)
-                TryApplyModifiedRename(added[0], removed[0], operations, path, writeIndented);
+                TryApplyModifiedRename(added[0], removed[0], operations, path, writeIndented, context);
             return;
         }
 
@@ -834,7 +860,8 @@ public static class JsonMorph
         (JsonProperty Property, int Index) removed,
         List<JsonObject> operations,
         string path,
-        bool writeIndented)
+        bool writeIndented,
+        DiffContext context)
     {
         JsonProperty destination = added.Property;
         JsonProperty source = removed.Property;
@@ -861,7 +888,7 @@ public static class JsonMorph
                 if (!ElementsEqual(beforeItem, afterItem))
                 {
                     CollectDifferences(beforeItem, afterItem,
-                        AppendPath(destinationPath, i.ToString(CultureInfo.InvariantCulture)), edits, writeIndented);
+                        AppendPath(destinationPath, i.ToString(CultureInfo.InvariantCulture)), edits, writeIndented, context);
                     if (edits.Count > MaxCompositeRenameCandidates)
                         return false;
                 }
@@ -869,7 +896,7 @@ public static class JsonMorph
         }
         else
         {
-            CollectDifferences(source.Value, destination.Value, destinationPath, edits, writeIndented);
+            CollectDifferences(source.Value, destination.Value, destinationPath, edits, writeIndented, context);
         }
 
         if (edits.Count is 0 or > MaxCompositeRenameCandidates)
@@ -962,7 +989,7 @@ public static class JsonMorph
         }
     }
 
-    private static void DiffArray(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented)
+    private static void DiffArray(JsonElement original, JsonElement modified, string path, List<JsonObject> operations, bool writeIndented, DiffContext context)
     {
         List<JsonElement> originalItems = original.EnumerateArray().ToList();
         List<JsonElement> modifiedItems = modified.EnumerateArray().ToList();
@@ -1007,7 +1034,7 @@ public static class JsonMorph
         for (int i = 0; i < minCount; i++)
         {
             string childPath = AppendIndex(path, i);
-            CollectDifferences(originalItems[i], modifiedItems[i], childPath, positionalOperations, writeIndented);
+            CollectDifferences(originalItems[i], modifiedItems[i], childPath, positionalOperations, writeIndented, context);
         }
 
         if (modifiedItems.Count > originalItems.Count)
@@ -1034,8 +1061,8 @@ public static class JsonMorph
             operations.AddRange(positionalOperations);
         }
 
-        List<JsonObject>? alignedOperations = TryAlignArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
-        alignedOperations ??= TryAnchorArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
+        List<JsonObject>? alignedOperations = TryAlignArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented, context);
+        alignedOperations ??= TryAnchorArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented, context);
         if (alignedOperations is not null &&
             CalculatePatchSize(alignedOperations, writeIndented) < CalculatePatchSize(operations, writeIndented))
         {
@@ -1043,17 +1070,96 @@ public static class JsonMorph
             operations.AddRange(alignedOperations);
         }
 
-        List<JsonObject>? reorderedEdits = TryBuildReorderAndEditOperations(originalItems, modifiedItems, path, writeIndented);
+        List<JsonObject>? reorderedEdits = TryBuildReorderAndEditOperations(originalItems, modifiedItems, path, writeIndented, context);
         if (reorderedEdits is not null &&
             CalculatePatchSize(reorderedEdits, writeIndented) < CalculatePatchSize(operations, writeIndented))
         {
             operations.Clear();
             operations.AddRange(reorderedEdits);
         }
+
+        List<JsonObject>? interior = context.EnableInterior ? TryPreserveInteriorArrayRun(originalItems, modifiedItems, path) : null;
+        if (interior is not null &&
+            CalculatePatchSize(interior, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(interior);
+            context.UsedInterior = true;
+        }
+    }
+
+    private static List<JsonObject>? TryPreserveInteriorArrayRun(
+        List<JsonElement> original, List<JsonElement> modified, string path)
+    {
+        int sourceCount = original.Count, targetCount = modified.Count;
+        if (sourceCount < 2 || targetCount < 2 ||
+            sourceCount > MaxAnchorArrayItems || targetCount > MaxAnchorArrayItems ||
+            (long)sourceCount * targetCount > MaxInteriorArrayCells)
+            return null;
+
+        int characters = 0;
+        var ids = new Dictionary<NodeFingerprint, int>();
+        bool FingerprintItems(List<JsonElement> items, out int[] result)
+        {
+            result = new int[items.Count];
+            for (int i = 0; i < items.Count; i++)
+            {
+                var fingerprint = new NodeFingerprint(items[i]);
+                if (fingerprint.TextLength > MaxAnchorFingerprintCharacters - characters)
+                    return false;
+                characters += fingerprint.TextLength;
+                if (!ids.TryGetValue(fingerprint, out int id))
+                {
+                    id = ids.Count + 1;
+                    ids.Add(fingerprint, id);
+                }
+                result[i] = id;
+            }
+            return true;
+        }
+        if (!FingerprintItems(original, out int[] sourceIds) ||
+            !FingerprintItems(modified, out int[] targetIds))
+            return null;
+
+        var lengths = new int[targetCount + 1];
+        int bestLength = 0, sourceStart = 0, targetStart = 0;
+        for (int i = 0; i < sourceCount; i++)
+        {
+            for (int j = targetCount - 1; j >= 0; j--)
+            {
+                lengths[j + 1] = sourceIds[i] == targetIds[j] ? lengths[j] + 1 : 0;
+                if (lengths[j + 1] > bestLength)
+                {
+                    bestLength = lengths[j + 1];
+                    sourceStart = i + 1 - bestLength;
+                    targetStart = j + 1 - bestLength;
+                }
+            }
+        }
+        if (bestLength == 0)
+            return null;
+        for (int i = 0; i < bestLength; i++)
+            if (!ElementsEqual(original[sourceStart + i], modified[targetStart + i]))
+                return null;
+        for (int i = 0; i < targetCount; i++)
+            if ((i < targetStart || i >= targetStart + bestLength) &&
+                modified[i].ValueKind == JsonValueKind.Null)
+                return null;
+
+        var result = new List<JsonObject>();
+        for (int i = 0; i < sourceStart; i++)
+            result.Add(CreateRemoveOperation(AppendIndex(path, 0)));
+        for (int i = sourceStart + bestLength; i < sourceCount; i++)
+            result.Add(CreateRemoveOperation(AppendIndex(path, bestLength)));
+        for (int i = 0; i < targetStart; i++)
+            result.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modified[i])));
+        for (int i = targetStart + bestLength; i < targetCount; i++)
+            result.Add(CreateAddOperation(AppendIndex(path, i), ElementToNode(modified[i])));
+        return result;
     }
 
     private static List<JsonObject>? TryBuildReorderAndEditOperations(
-        List<JsonElement> original, List<JsonElement> modified, string path, bool writeIndented)
+        List<JsonElement> original, List<JsonElement> modified, string path, bool writeIndented, DiffContext context)
     {
         int count = original.Count;
         if (count < 2 || count != modified.Count || count > MaxPartialReorderAnalysisLength)
@@ -1124,7 +1230,7 @@ public static class JsonMorph
                 continue;
 
             hasEdits = true;
-            CollectDifferences(source, modified[target], AppendIndex(path, target), operations, writeIndented);
+            CollectDifferences(source, modified[target], AppendIndex(path, target), operations, writeIndented, context);
         }
 
         return moveCount > 0 && hasEdits ? operations : null;
@@ -1168,7 +1274,7 @@ public static class JsonMorph
     }
 
     private static List<JsonObject>? TryAlignArray(
-        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented)
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented, DiffContext context)
     {
         int originalCount = original.Count - prefix - suffix;
         int modifiedCount = modified.Count - prefix - suffix;
@@ -1217,11 +1323,11 @@ public static class JsonMorph
         if (!shiftedMatch)
             return null;
 
-        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, matches, writeIndented);
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, matches, writeIndented, context);
     }
 
     private static List<JsonObject>? TryAnchorArray(
-        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented)
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented, DiffContext context)
     {
         int originalCount = original.Count - prefix - suffix;
         int modifiedCount = modified.Count - prefix - suffix;
@@ -1287,12 +1393,12 @@ public static class JsonMorph
             originalCount + modifiedCount - 2 * expandedMatches.Count > MaxUnalignedArrayItems)
             return null;
 
-        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, expandedMatches, writeIndented);
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, expandedMatches, writeIndented, context);
     }
 
     private static List<JsonObject> BuildAlignedArrayOperations(
         List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int originalCount, int modifiedCount,
-        List<(int Original, int Modified)> matches, bool writeIndented)
+        List<(int Original, int Modified)> matches, bool writeIndented, DiffContext context)
     {
         var operations = new List<JsonObject>();
         int sourceIndex = 0, targetIndex = 0;
@@ -1302,7 +1408,7 @@ public static class JsonMorph
             int paired = Math.Min(nextSource - sourceIndex, nextTarget - targetIndex);
             for (int i = 0; i < paired; i++)
                 CollectDifferences(original[prefix + sourceIndex + i], modified[prefix + targetIndex + i],
-                    AppendIndex(path, prefix + targetIndex + i), operations, writeIndented);
+                    AppendIndex(path, prefix + targetIndex + i), operations, writeIndented, context);
             sourceIndex += paired;
             targetIndex += paired;
             while (sourceIndex < nextSource)
