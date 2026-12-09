@@ -145,4 +145,82 @@ public sealed class PatchSizeTests
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(documents[^1]), JsonNode.Parse(replayed)));
         }
     }
+
+    [TestMethod]
+    public void DispersedArrayEditsUseSmallerApplicableOperations()
+    {
+        string[] values = Enumerable.Range(0, 20).Select(i => $"{i:D2}-{new string('x', 80)}").ToArray();
+        string[] inserted = values.Take(3).Concat(["first"]).Concat(values.Skip(3).Take(9))
+            .Concat(["second"]).Concat(values.Skip(12)).ToArray();
+        string original = JsonSerializer.Serialize(new { items = values });
+        string modified = JsonSerializer.Serialize(new { items = inserted });
+
+        foreach (bool indented in new[] { false, true })
+        foreach ((string before, string after) in new[] { (original, modified), (modified, original) })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.HasCount(2, JsonNode.Parse(patch)!.AsArray());
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(after), Encoding.UTF8.GetByteCount(patch));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch, before))));
+        }
+    }
+
+    [TestMethod]
+    public void AlignmentHandlesMixedChangesDuplicatesNullsAndEscapedPaths()
+    {
+        string[] values = Enumerable.Range(0, 18).Select(i => $"{i:D2}-{new string('y', 80)}").ToArray();
+        string before = JsonSerializer.Serialize(new Dictionary<string, object?> { ["a/~"] = values });
+        string after = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["a/~"] = values.Take(3).Concat(["replacement"]).Concat(values.Skip(5).Take(6))
+                .Concat(["inserted"]).Concat(values.Skip(11)).ToArray()
+        });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.IsLessThan(200, Encoding.UTF8.GetByteCount(patch));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
+        }
+
+        string[] documents =
+        [
+            """[[null,"a","a",{"v":1},"b",null,"c"]]""",
+            """[["a",null,"new","a",{"v":2},"b",null,"c"]]""",
+            """[["a",{"v":2},null,"c","new",null]]"""
+        ];
+        foreach (bool indented in new[] { false, true })
+        for (int i = 0; i < documents.Length - 1; i++)
+        {
+            string patch = JsonMorph.GeneratePatch(documents[i], documents[i + 1], indented);
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(documents[i + 1]), JsonNode.Parse(JsonMorph.ApplyPatch(documents[i], patch))));
+        }
+    }
+
+    [TestMethod]
+    public void SeededArrayEditsRoundTripAtAndBeyondAlignmentLimit()
+    {
+        var random = new Random(20261209);
+        foreach (int count in new[] { 4, 30, 33, 65 })
+        for (int iteration = 0; iteration < 12; iteration++)
+        {
+            var before = new JsonArray(Enumerable.Range(0, count)
+                .Select(i => (JsonNode?)JsonValue.Create(i % 7 == 0 ? null : $"item-{i % 11}-{new string('z', 40)}")).ToArray());
+            var after = before.DeepClone().AsArray();
+            for (int edit = 0; edit < 5; edit++)
+            {
+                if (random.Next(2) == 0 && after.Count > 0)
+                    after.RemoveAt(random.Next(after.Count));
+                else
+                    after.Insert(random.Next(after.Count + 1), JsonValue.Create($"new-{iteration}-{edit}"));
+            }
+            foreach (bool indented in new[] { false, true })
+            {
+                string original = before.ToJsonString();
+                string modified = after.ToJsonString();
+                string patch = JsonMorph.GeneratePatch(original, modified, indented);
+                Assert.IsTrue(JsonNode.DeepEquals(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))),
+                    $"count={count}, iteration={iteration}, indented={indented}, patch={patch}");
+            }
+        }
+    }
 }

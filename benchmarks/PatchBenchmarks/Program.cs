@@ -352,6 +352,15 @@ static EvaluationCase[] CreateCases(int seed)
     string sequenceMiddle = """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""";
     string sequenceEnd = """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}""";
 
+    string[] alignmentValues = Enumerable.Range(0, 28)
+        .Select(index => $"item-{index:D2}-{new string((char)('a' + index % 26), 80)}").ToArray();
+    string[] dispersed = alignmentValues.Take(4).Concat(["insert-one"]).Concat(alignmentValues.Skip(4).Take(9))
+        .Concat(["insert-two"]).Concat(alignmentValues.Skip(13)).ToArray();
+    string[] mixed = alignmentValues.Take(4).Concat(["new-value"]).Concat(alignmentValues.Skip(6).Take(8))
+        .Concat(["another-value"]).Concat(alignmentValues.Skip(14)).ToArray();
+    string[] adversarial = Enumerable.Range(0, 32).Select(index => $"unmatched-{index:D2}").ToArray();
+    string[] oversized = Enumerable.Range(0, 80).Select(index => $"large-{index:D2}-{new string('x', 40)}").ToArray();
+
     return
     [
         new("small-nested", ["""{"a":{"b":0},"keep":true}""", """{"a":{"b":1},"keep":true}"""]),
@@ -361,7 +370,13 @@ static EvaluationCase[] CreateCases(int seed)
         new("unicode-and-escaped-paths", [unicodeBefore, unicodeAfter]),
         new("sparse-nested-edits", [sparseBefore, sparseAfter]),
         new("patch-sequence", [sequenceStart, sequenceMiddle, sequenceEnd]),
-        new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""])
+        new("whole-document-replacement", ["""{"before":[1,2,3]}""", """["entirely","different",{"shape":true}]"""]),
+        new("array-dispersed-insert", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(dispersed)]),
+        new("array-dispersed-remove", [JsonSerializer.Serialize(dispersed), JsonSerializer.Serialize(alignmentValues)]),
+        new("array-mixed-edits", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(mixed)]),
+        new("array-adversarial-unmatched", [JsonSerializer.Serialize(alignmentValues), JsonSerializer.Serialize(adversarial)]),
+        new("array-above-alignment-limit", [JsonSerializer.Serialize(oversized), JsonSerializer.Serialize(oversized.Reverse())]),
+        new("array-small-duplicates-null", ["""[null,"same","same","old",null]""", """["same",null,"new","same",null]"""])
     ];
 }
 

@@ -38,6 +38,8 @@ public static class JsonMorph
     private const string ListDiffMoveToPropertyName = "t";
 
     private const int MaxReorderAnalysisLength = 256;
+    private const int MaxArrayAlignmentCells = 1024;
+    private const int MaxUnalignedArrayItems = 8;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
     private const int MaxPatchDepth = 64;
 
@@ -436,6 +438,92 @@ public static class JsonMorph
         {
             operations.AddRange(positionalOperations);
         }
+
+        List<JsonObject>? alignedOperations = TryAlignArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
+        if (alignedOperations is not null &&
+            CalculatePatchSize(alignedOperations, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(alignedOperations);
+        }
+    }
+
+    private static List<JsonObject>? TryAlignArray(
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented)
+    {
+        int originalCount = original.Count - prefix - suffix;
+        int modifiedCount = modified.Count - prefix - suffix;
+        if (originalCount < 2 || modifiedCount < 2 ||
+            (long)originalCount * modifiedCount > MaxArrayAlignmentCells)
+            return null;
+
+        var originalFingerprints = new NodeFingerprint[originalCount];
+        var modifiedFingerprints = new NodeFingerprint[modifiedCount];
+        for (int i = 0; i < originalCount; i++)
+            originalFingerprints[i] = new NodeFingerprint(original[prefix + i]);
+        for (int j = 0; j < modifiedCount; j++)
+            modifiedFingerprints[j] = new NodeFingerprint(modified[prefix + j]);
+
+        var matchesAt = new bool[originalCount, modifiedCount];
+        var lengths = new int[originalCount + 1, modifiedCount + 1];
+        for (int i = originalCount - 1; i >= 0; i--)
+        for (int j = modifiedCount - 1; j >= 0; j--)
+        {
+            matchesAt[i, j] = originalFingerprints[i].Equals(modifiedFingerprints[j]) &&
+                ElementsEqual(original[prefix + i], modified[prefix + j]);
+            lengths[i, j] = matchesAt[i, j]
+                ? 1 + lengths[i + 1, j + 1]
+                : Math.Max(lengths[i + 1, j], lengths[i, j + 1]);
+        }
+        if (originalCount + modifiedCount - 2 * lengths[0, 0] > MaxUnalignedArrayItems)
+            return null;
+
+        var matches = new List<(int Original, int Modified)>();
+        int source = 0, target = 0;
+        bool shiftedMatch = false;
+        while (source < originalCount && target < modifiedCount)
+        {
+            if (matchesAt[source, target])
+            {
+                matches.Add((source, target));
+                shiftedMatch |= source != target;
+                source++;
+                target++;
+            }
+            else if (lengths[source + 1, target] >= lengths[source, target + 1])
+                source++;
+            else
+                target++;
+        }
+        if (!shiftedMatch)
+            return null;
+
+        var operations = new List<JsonObject>();
+        source = 0;
+        target = 0;
+        matches.Add((originalCount, modifiedCount));
+        foreach ((int nextSource, int nextTarget) in matches)
+        {
+            int paired = Math.Min(nextSource - source, nextTarget - target);
+            for (int i = 0; i < paired; i++)
+                CollectDifferences(original[prefix + source + i], modified[prefix + target + i],
+                    AppendIndex(path, prefix + target + i), operations, writeIndented);
+            source += paired;
+            target += paired;
+            while (source < nextSource)
+            {
+                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix + target)));
+                source++;
+            }
+            while (target < nextTarget)
+            {
+                operations.Add(CreateAddOperation(AppendIndex(path, prefix + target), ElementToNode(modified[prefix + target])));
+                target++;
+            }
+            source++;
+            target++;
+        }
+        return operations;
     }
 
     private static bool TryCreateForwardMove(List<JsonElement> original, List<JsonElement> modified, string path, int first, out JsonObject? operation)
