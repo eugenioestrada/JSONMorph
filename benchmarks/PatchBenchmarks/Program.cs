@@ -399,6 +399,18 @@ static EvaluationCase[] CreateCases(int seed)
     escapedAfter["items"]!.AsArray().Insert(0, escapedAfter["a/~source"]!.DeepClone());
     string changedSourceBefore = JsonSerializer.Serialize(new { source = large, earlier = 0 });
     string changedSourceAfter = JsonSerializer.Serialize(new { source = "changed", earlier = 1, copy = large });
+    string nestedBefore = JsonSerializer.Serialize(new { container = new { branch = new { source = large, other = 0 } }, keep = true });
+    string nestedAfter = JsonSerializer.Serialize(new { container = new { branch = new { source = large, other = 1 } }, keep = true, copy = large, second = large });
+    string nestedArrayBefore = JsonSerializer.Serialize(new { container = new { items = new[] { large, "small" } }, keep = true });
+    string nestedArrayAfter = JsonSerializer.Serialize(new { container = new { items = new[] { large, "small" } }, keep = true, copy = large });
+    string nestedObjectBefore = JsonSerializer.Serialize(new { container = new Dictionary<string, object?> { ["a/~"] = new { text = large, nil = (string?)null, items = new[] { 1, 2 } } }, keep = true });
+    var nestedObjectAfter = JsonNode.Parse(nestedObjectBefore)!.AsObject();
+    nestedObjectAfter["copy"] = nestedObjectAfter["container"]!["a/~"]!.DeepClone();
+    string shiftedArrayAfter = JsonSerializer.Serialize(new { container = new { items = new[] { "new", large, "small" } }, keep = true, copy = large });
+    string nestedUniqueBefore = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 100).ToDictionary(i => $"key-{i}", i => large + i), keep = true });
+    string nestedUniqueAfter = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 100).ToDictionary(i => $"key-{i}", i => large + i), keep = true, copy = large + "unmatched" });
+    string nestedBoundedBefore = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 12).ToDictionary(i => $"key-{i}", i => large + i), keep = true });
+    string nestedBoundedAfter = JsonSerializer.Serialize(new { container = Enumerable.Range(0, 12).ToDictionary(i => $"key-{i}", i => large + i), keep = true, copy = large + "unmatched" });
     string uniqueBefore = JsonSerializer.Serialize(Enumerable.Range(0, 48)
         .ToDictionary(i => $"source-{i:D2}", i => large + i));
     var uniqueAfter = JsonNode.Parse(uniqueBefore)!.AsObject();
@@ -454,6 +466,13 @@ static EvaluationCase[] CreateCases(int seed)
         new("copy-adversarial-unique", [uniqueBefore, uniqueAfter.ToJsonString()]),
         new("copy-adversarial-bounded", [boundedBefore, boundedAfter.ToJsonString()]),
         new("copy-small", ["""{"source":"abc"}""", """{"source":"abc","copy":"abc"}"""]),
+        new("nested-copy-sibling-edit", [nestedBefore, nestedAfter]),
+        new("nested-copy-array-source", [nestedArrayBefore, nestedArrayAfter]),
+        new("nested-copy-escaped-object-null", [nestedObjectBefore, nestedObjectAfter.ToJsonString()]),
+        new("nested-copy-shifted-array", [nestedArrayBefore, shiftedArrayAfter]),
+        new("nested-copy-unique-wide", [nestedUniqueBefore, nestedUniqueAfter]),
+        new("nested-copy-unique-bounded", [nestedBoundedBefore, nestedBoundedAfter]),
+        new("nested-copy-changed-source", [nestedBefore, JsonSerializer.Serialize(new { container = new { branch = new { source = "changed", other = 1 } }, keep = true, copy = large })]),
         new("rename-large", [JsonSerializer.Serialize(new { oldName = new string('x', 4096), keep = true }),
             JsonSerializer.Serialize(new { newName = new string('x', 4096), keep = true })]),
         new("rename-small", ["""{"old":1,"keep":true}""", """{"new":1,"keep":true}"""]),
