@@ -352,8 +352,26 @@ static EvaluationCase[] CreateCases(int seed)
     string sequenceMiddle = """{"account":{"name":"A.","flags":["beta"]},"events":["same","old","same"]}""";
     string sequenceEnd = """{"account":{"name":"A.","flags":["beta","ready"]},"events":["same","new","old","same"]}""";
 
+    string middle = string.Concat(Enumerable.Range(0, 256).Select(i => $"segment-{i:D3}-😀-\\-\";"));
+    string textBefore = "prefix-A-" + middle + "-suffix-B";
+    string textAfter = "prefix-CHANGED-" + middle + "-suffix-UPDATED";
+    string adversarialBefore = "A" + new string('x', 16000) + "B";
+    string adversarialAfter = "C" + new string('x', 16000) + "D";
+    string unrelatedBefore = new string('a', 16000);
+    string unrelatedAfter = new string('b', 16000);
+    string shortCommonBefore = new string('a', 8000) + new string('x', 64) + new string('c', 8000);
+    string shortCommonAfter = new string('b', 8000) + new string('x', 64) + new string('d', 8000);
+    string manySmallBefore = JsonSerializer.Serialize(Enumerable.Range(0, 100).Select(i => $"before-{i}").ToArray());
+    string manySmallAfter = JsonSerializer.Serialize(Enumerable.Range(0, 100).Select(i => $"after-{i}").ToArray());
+
     return
     [
+        new("text-separated-escaped-utf16", [JsonSerializer.Serialize(textBefore), JsonSerializer.Serialize(textAfter)]),
+        new("text-repeated-16000", [JsonSerializer.Serialize(adversarialBefore), JsonSerializer.Serialize(adversarialAfter)]),
+        new("text-unrelated-16000", [JsonSerializer.Serialize(unrelatedBefore), JsonSerializer.Serialize(unrelatedAfter)]),
+        new("text-short-common-16064", [JsonSerializer.Serialize(shortCommonBefore), JsonSerializer.Serialize(shortCommonAfter)]),
+        new("text-over-limit-20000", [JsonSerializer.Serialize("A" + new string('x', 20000) + "B"), JsonSerializer.Serialize("C" + new string('x', 20000) + "D")]),
+        new("text-many-small", [manySmallBefore, manySmallAfter]),
         new("small-nested", ["""{"a":{"b":0},"keep":true}""", """{"a":{"b":1},"keep":true}"""]),
         new("wide-sparse-96", [wideBefore, wideAfterObject.ToJsonString()]),
         new("deep-nested", [deepBefore, deepAfter]),
