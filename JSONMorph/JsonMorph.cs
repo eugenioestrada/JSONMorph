@@ -215,6 +215,7 @@ public static class JsonMorph
         var collectedOperations = new List<JsonObject>();
         CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
         UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
+        UseNewStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
             throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
@@ -303,6 +304,61 @@ public static class JsonMorph
 
     private static bool TouchesSource(string path, string sourcePath) =>
         IsRootPath(path) || path == sourcePath || path.StartsWith(sourcePath + "/", StringComparison.Ordinal);
+
+    private static void UseNewStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    {
+        const int maxOperations = 8;
+        const int maxValueCharacters = 32768;
+        const int minimumValueLength = 128;
+        if (original.ValueKind != JsonValueKind.Object || original.GetPropertyCount() > 16 || operations.Count > maxOperations ||
+            operations.Count(op => op[OpPropertyName]!.GetValue<string>() == AddOperationCode) < 2)
+            return;
+
+        var existingPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in original.EnumerateObject())
+            if (!existingPaths.Add(AppendPath(string.Empty, property.Name)))
+                return;
+
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        int valueCharacters = 0;
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != AddOperationCode ||
+                operation[ValuePropertyName] is not JsonNode value)
+                continue;
+
+            string destination = operation[PathPropertyName]!.GetValue<string>();
+            bool newProperty = destination.Length > 1 && destination.LastIndexOf('/') == 0 &&
+                !existingPaths.Contains(destination);
+            if (!newProperty && sources.Count == 0)
+                continue;
+
+            string serialized = value.ToJsonString();
+            valueCharacters += serialized.Length;
+            if (valueCharacters > maxValueCharacters)
+                return;
+            if (serialized.Length < minimumValueLength)
+                continue;
+
+            if (sources.TryGetValue(serialized, out string? source))
+            {
+                JsonObject copy = CreateCopyOperation(destination, source);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                    operations[i] = copy;
+                continue;
+            }
+
+            if (!newProperty)
+                continue;
+            bool touched = operations.Where((_, index) => index != i).Any(op =>
+                TouchesSource(op[PathPropertyName]!.GetValue<string>(), destination) ||
+                (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                 TouchesSource(op[FromPropertyName]!.GetValue<string>(), destination)));
+            if (!touched)
+                sources.TryAdd(serialized, destination);
+        }
+    }
 
     private static JsonDocument ParseJsonDocument(string json, string parameterName)
     {

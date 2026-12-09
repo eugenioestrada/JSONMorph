@@ -9,6 +9,93 @@ namespace UnitTests;
 public sealed class PatchSizeTests
 {
     [TestMethod]
+    public void NewTopLevelValuesCanBeCopiedAfterInsertion()
+    {
+        string text = new('x', 500);
+        string original = "{}";
+        string modified = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = new { text, numbers = new[] { 1, 2 } },
+            ["second"] = new { text, numbers = new[] { 1, 2 } },
+            ["third"] = new { text, numbers = new[] { 1, 2 } }
+        });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
+            Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
+            Assert.IsTrue(operations.Skip(1).All(op => op!["op"]!.GetValue<string>() == "cp" &&
+                op["f"]!.GetValue<string>() == "/new~1~0source"));
+            Assert.HasCount(3, operations);
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void RepeatedArrayInsertionsDoNotUseUnstableArrayIndices()
+    {
+        string text = new('x', 500);
+        string original = JsonSerializer.Serialize(new { items = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}") });
+        string modified = JsonSerializer.Serialize(new { items = new[] { text, text }.Concat(
+            Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}")) });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void NewSourcePrecedesCopiesIntoShiftingArrayIndices()
+    {
+        string text = new('x', 500);
+        string[] oldItems = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}").ToArray();
+        string original = JsonSerializer.Serialize(new { items = oldItems });
+        string modified = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["new/~source"] = text,
+            ["items"] = new[] { text, text }.Concat(oldItems).ToArray()
+        });
+        foreach (bool indented in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(original, modified, indented);
+            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
+            Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
+            JsonNode?[] copies = operations.Where(op => op!["op"]!.GetValue<string>() == "cp").ToArray();
+            Assert.HasCount(2, copies);
+            Assert.AreEqual("/items/0", copies[0]!["p"]!.GetValue<string>());
+            Assert.AreEqual("/items/1", copies[1]!["p"]!.GetValue<string>());
+            Assert.IsTrue(copies.All(op => op!["f"]!.GetValue<string>() == "/new~1~0source"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
+        }
+    }
+
+    [TestMethod]
+    public void LaterSourceAndOverLimitPatchesDoNotProduceNewSourceCopies()
+    {
+        string text = new('x', 500);
+        string[] oldItems = Enumerable.Range(0, 8).Select(i => $"old-{i}-{new string('z', 80)}").ToArray();
+        string original = JsonSerializer.Serialize(new { items = oldItems });
+        string laterSource = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["items"] = new[] { text, text }.Concat(oldItems).ToArray(),
+            ["source"] = text
+        });
+        string manyProperties = JsonSerializer.Serialize(Enumerable.Range(0, 9)
+            .ToDictionary(i => $"new-{i}", _ => text));
+        foreach (bool indented in new[] { false, true })
+        foreach ((string before, string after) in new[] { (original, laterSource), ("{}", manyProperties) })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
+        }
+    }
+
+    [TestMethod]
     public void StableSourceCopiesLargeValuesWithEscapedPathsAndPriorEdits()
     {
         string text = new('x', 500);
