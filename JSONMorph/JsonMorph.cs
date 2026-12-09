@@ -42,6 +42,11 @@ public static class JsonMorph
     private const int MaxCompositeRenameCandidates = 8;
     private const int MaxArrayAlignmentCells = 1024;
     private const int MaxUnalignedArrayItems = 8;
+    private const int MaxPartialReorderAnalysisLength = 32;
+    private const int MaxPartialReorderObjectProperties = 16;
+    private const int MaxPartialReorderObjectCharacters = 4096;
+    private const int MaxAnchorArrayItems = 512;
+    private const int MaxAnchorFingerprintCharacters = 262144;
     // JsonNode.Parse uses the default System.Text.Json depth limit.
     private const int MaxPatchDepth = 64;
 
@@ -214,7 +219,8 @@ public static class JsonMorph
 
         var collectedOperations = new List<JsonObject>();
         CollectDifferences(originalDocument.RootElement, modifiedDocument.RootElement, string.Empty, collectedOperations, writeIndented);
-        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
+        UseStableCopies(originalDocument.RootElement, collectedOperations, writeIndented, originalJson.Length <= 65536);
+        UseNewStableCopies(originalDocument.RootElement, collectedOperations, writeIndented);
         UseCrossObjectMoves(originalDocument.RootElement, modifiedDocument.RootElement, collectedOperations, writeIndented);
         if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
         {
@@ -230,7 +236,7 @@ public static class JsonMorph
         return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
     }
 
-    private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    private static void UseStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented, bool searchNested)
     {
         const int maxSources = 16;
         const int maxOperations = 16;
@@ -270,10 +276,8 @@ public static class JsonMorph
             sources.Add((sourcePath, rawValue));
         }
 
-        if (sources.Count == 0)
-            return;
-
         Dictionary<string, string>? sourceValues = null;
+        Dictionary<string, string>? nestedValues = null;
         for (int i = 0; i < operations.Count; i++)
         {
             JsonObject operation = operations[i];
@@ -297,6 +301,19 @@ public static class JsonMorph
             {
                 JsonObject copy = CreateCopyOperation(destination, matchingPath);
                 if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                {
+                    operations[i] = copy;
+                    continue;
+                }
+            }
+
+            if (!searchNested)
+                continue;
+            nestedValues ??= FindStableNestedSources(original, operations);
+            if (nestedValues.TryGetValue(serialized, out matchingPath))
+            {
+                JsonObject copy = CreateCopyOperation(destination, matchingPath);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
                     operations[i] = copy;
             }
         }
@@ -304,6 +321,120 @@ public static class JsonMorph
 
     private static bool TouchesSource(string path, string sourcePath) =>
         IsRootPath(path) || path == sourcePath || path.StartsWith(sourcePath + "/", StringComparison.Ordinal);
+
+    private static Dictionary<string, string> FindStableNestedSources(JsonElement original, List<JsonObject> operations)
+    {
+        const int maxNodes = 128;
+        const int maxDepth = 8;
+        const int maxCharacters = 65536;
+        const int minimumValueLength = 128;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!original.EnumerateObject().Any(property =>
+            property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+            return result;
+        var pending = new Stack<(JsonElement Element, string Path, int Depth)>();
+        pending.Push((original, string.Empty, 0));
+        int nodes = 0, characters = 0;
+        while (pending.Count > 0 && nodes < maxNodes && characters < maxCharacters)
+        {
+            (JsonElement element, string path, int depth) = pending.Pop();
+            nodes++;
+            if (depth >= 2 && element.ValueKind != JsonValueKind.Null &&
+                !operations.Any(op => PathIntersects(op[PathPropertyName]!.GetValue<string>(), path) ||
+                    (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                     PathIntersects(op[FromPropertyName]!.GetValue<string>(), path))))
+            {
+                string raw = element.GetRawText();
+                characters += raw.Length;
+                if (characters > maxCharacters)
+                    break;
+                if (raw.Length >= minimumValueLength && !HasDuplicateProperties(element))
+                    result.TryAdd(raw, path);
+            }
+
+            if (depth >= maxDepth)
+                continue;
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.GetPropertyCount() > maxNodes - nodes - pending.Count)
+                    continue;
+                var properties = element.EnumerateObject().ToArray();
+                if (properties.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != properties.Length)
+                    continue;
+                foreach (JsonProperty property in properties)
+                    if (property.Name.Length != 0)
+                        pending.Push((property.Value, AppendPath(path, property.Name), depth + 1));
+            }
+            else if (element.ValueKind == JsonValueKind.Array &&
+                element.GetArrayLength() <= maxNodes - nodes - pending.Count &&
+                !operations.Any(op => PathIntersects(op[PathPropertyName]!.GetValue<string>(), path) ||
+                    (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                     PathIntersects(op[FromPropertyName]!.GetValue<string>(), path))))
+            {
+                for (int i = 0; i < element.GetArrayLength(); i++)
+                    pending.Push((element[i], AppendIndex(path, i), depth + 1));
+            }
+        }
+        return result;
+    }
+
+    private static bool PathIntersects(string first, string second) =>
+        TouchesSource(first, second) || TouchesSource(second, first);
+
+    private static void UseNewStableCopies(JsonElement original, List<JsonObject> operations, bool writeIndented)
+    {
+        const int maxOperations = 8;
+        const int maxValueCharacters = 32768;
+        const int minimumValueLength = 128;
+        if (original.ValueKind != JsonValueKind.Object || original.GetPropertyCount() > 16 || operations.Count > maxOperations ||
+            operations.Count(op => op[OpPropertyName]!.GetValue<string>() == AddOperationCode) < 2)
+            return;
+
+        var existingPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in original.EnumerateObject())
+            if (!existingPaths.Add(AppendPath(string.Empty, property.Name)))
+                return;
+
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        int valueCharacters = 0;
+        for (int i = 0; i < operations.Count; i++)
+        {
+            JsonObject operation = operations[i];
+            if (operation[OpPropertyName]!.GetValue<string>() != AddOperationCode ||
+                operation[ValuePropertyName] is not JsonNode value)
+                continue;
+
+            string destination = operation[PathPropertyName]!.GetValue<string>();
+            bool newProperty = destination.Length > 1 && destination.LastIndexOf('/') == 0 &&
+                !existingPaths.Contains(destination);
+            if (!newProperty && sources.Count == 0)
+                continue;
+
+            string serialized = value.ToJsonString();
+            valueCharacters += serialized.Length;
+            if (valueCharacters > maxValueCharacters)
+                return;
+            if (serialized.Length < minimumValueLength)
+                continue;
+
+            if (sources.TryGetValue(serialized, out string? source))
+            {
+                JsonObject copy = CreateCopyOperation(destination, source);
+                if (CalculatePatchSize(new[] { copy }, writeIndented) < CalculatePatchSize(new[] { operation }, writeIndented))
+                    operations[i] = copy;
+                continue;
+            }
+
+            if (!newProperty)
+                continue;
+            bool touched = operations.Where((_, index) => index != i).Any(op =>
+                TouchesSource(op[PathPropertyName]!.GetValue<string>(), destination) ||
+                (op[OpPropertyName]!.GetValue<string>() == MoveOperationCode &&
+                 TouchesSource(op[FromPropertyName]!.GetValue<string>(), destination)));
+            if (!touched)
+                sources.TryAdd(serialized, destination);
+        }
+    }
 
     private static JsonDocument ParseJsonDocument(string json, string parameterName)
     {
@@ -586,12 +717,136 @@ public static class JsonMorph
         }
 
         List<JsonObject>? alignedOperations = TryAlignArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
+        alignedOperations ??= TryAnchorArray(originalItems, modifiedItems, path, sharedPrefixLength, sharedSuffixLength, writeIndented);
         if (alignedOperations is not null &&
             CalculatePatchSize(alignedOperations, writeIndented) < CalculatePatchSize(operations, writeIndented))
         {
             operations.Clear();
             operations.AddRange(alignedOperations);
         }
+
+        List<JsonObject>? reorderedEdits = TryBuildReorderAndEditOperations(originalItems, modifiedItems, path, writeIndented);
+        if (reorderedEdits is not null &&
+            CalculatePatchSize(reorderedEdits, writeIndented) < CalculatePatchSize(operations, writeIndented))
+        {
+            operations.Clear();
+            operations.AddRange(reorderedEdits);
+        }
+    }
+
+    private static List<JsonObject>? TryBuildReorderAndEditOperations(
+        List<JsonElement> original, List<JsonElement> modified, string path, bool writeIndented)
+    {
+        int count = original.Count;
+        if (count < 2 || count != modified.Count || count > MaxPartialReorderAnalysisLength)
+            return null;
+
+        var originalProperties = new (string Name, string RawValue)[count][];
+        var modifiedProperties = new (string Name, string RawValue)[count][];
+        for (int i = 0; i < count; i++)
+        {
+            if (!TryGetUniqueBoundedObjectProperties(original[i], out originalProperties[i]) ||
+                !TryGetUniqueBoundedObjectProperties(modified[i], out modifiedProperties[i]))
+                return null;
+        }
+
+        Dictionary<(string Name, string RawValue), int> sourceAnchors = IndexUniqueObjectProperties(originalProperties);
+        Dictionary<(string Name, string RawValue), int> targetAnchors = IndexUniqueObjectProperties(modifiedProperties);
+        var sourceToTarget = new int[count];
+        var targetToSource = new int[count];
+        Array.Fill(sourceToTarget, -1);
+        Array.Fill(targetToSource, -1);
+        foreach (KeyValuePair<(string Name, string RawValue), int> anchor in sourceAnchors)
+        {
+            if (anchor.Value < 0 || !targetAnchors.TryGetValue(anchor.Key, out int target) || target < 0)
+                continue;
+            if ((sourceToTarget[anchor.Value] >= 0 && sourceToTarget[anchor.Value] != target) ||
+                (targetToSource[target] >= 0 && targetToSource[target] != anchor.Value))
+                return null;
+            sourceToTarget[anchor.Value] = target;
+            targetToSource[target] = anchor.Value;
+        }
+
+        if (sourceToTarget.Contains(-1) || targetToSource.Contains(-1))
+            return null;
+
+        bool hasReorder = false;
+        for (int target = 0; target < count; target++)
+        {
+            if (targetToSource[target] != target)
+            {
+                hasReorder = true;
+                break;
+            }
+        }
+        if (!hasReorder)
+            return null;
+
+        var operations = new List<JsonObject>();
+        var workingSources = Enumerable.Range(0, count).ToList();
+        int moveCount = 0;
+        for (int target = 0; target < count; target++)
+        {
+            int source = targetToSource[target];
+            int current = workingSources.IndexOf(source);
+            if (current == target)
+                continue;
+
+            operations.Add(CreateMoveOperation(AppendIndex(path, target), AppendIndex(path, current)));
+            workingSources.RemoveAt(current);
+            workingSources.Insert(target, source);
+            moveCount++;
+        }
+
+        bool hasEdits = false;
+        for (int target = 0; target < count; target++)
+        {
+            JsonElement source = original[targetToSource[target]];
+            if (ElementsEqual(source, modified[target]))
+                continue;
+
+            hasEdits = true;
+            CollectDifferences(source, modified[target], AppendIndex(path, target), operations, writeIndented);
+        }
+
+        return moveCount > 0 && hasEdits ? operations : null;
+    }
+
+    private static bool TryGetUniqueBoundedObjectProperties(
+        JsonElement element, out (string Name, string RawValue)[] properties)
+    {
+        properties = [];
+        if (element.ValueKind != JsonValueKind.Object ||
+            element.GetPropertyCount() > MaxPartialReorderObjectProperties ||
+            element.GetRawText().Length > MaxPartialReorderObjectCharacters)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var collected = new List<(string Name, string RawValue)>();
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                return false;
+            collected.Add((property.Name, property.Value.GetRawText()));
+        }
+        properties = collected.ToArray();
+        return true;
+    }
+
+    private static Dictionary<(string Name, string RawValue), int> IndexUniqueObjectProperties(
+        (string Name, string RawValue)[][] propertiesByObject)
+    {
+        var indices = new Dictionary<(string Name, string RawValue), int>();
+        for (int index = 0; index < propertiesByObject.Length; index++)
+        {
+            foreach ((string name, string rawValue) in propertiesByObject[index])
+            {
+                var anchor = (name, rawValue);
+                if (!indices.TryAdd(anchor, index))
+                    indices[anchor] = -1;
+            }
+        }
+        return indices;
     }
 
     private static List<JsonObject>? TryAlignArray(
@@ -644,30 +899,106 @@ public static class JsonMorph
         if (!shiftedMatch)
             return null;
 
-        var operations = new List<JsonObject>();
-        source = 0;
-        target = 0;
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, matches, writeIndented);
+    }
+
+    private static List<JsonObject>? TryAnchorArray(
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int suffix, bool writeIndented)
+    {
+        int originalCount = original.Count - prefix - suffix;
+        int modifiedCount = modified.Count - prefix - suffix;
+        if (originalCount < 2 || modifiedCount < 2 ||
+            (long)originalCount * modifiedCount <= MaxArrayAlignmentCells ||
+            originalCount > MaxAnchorArrayItems || modifiedCount > MaxAnchorArrayItems)
+            return null;
+
+        int characters = 0;
+        var sourceIndices = new Dictionary<NodeFingerprint, int>();
+        var targetIndices = new Dictionary<NodeFingerprint, int>();
+        bool IndexItems(List<JsonElement> items, int count, Dictionary<NodeFingerprint, int> indices)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var fingerprint = new NodeFingerprint(items[prefix + i]);
+                if (fingerprint.TextLength > MaxAnchorFingerprintCharacters - characters)
+                    return false;
+                characters += fingerprint.TextLength;
+                if (!indices.TryAdd(fingerprint, i))
+                    indices[fingerprint] = -1;
+            }
+            return true;
+        }
+        if (!IndexItems(original, originalCount, sourceIndices) || !IndexItems(modified, modifiedCount, targetIndices))
+            return null;
+
+        var matches = new List<(int Original, int Modified)>();
+        int lastSource = -1;
+        foreach (KeyValuePair<NodeFingerprint, int> target in targetIndices.OrderBy(item => item.Value))
+        {
+            if (target.Value < 0 || !sourceIndices.TryGetValue(target.Key, out int source) ||
+                source <= lastSource || !ElementsEqual(original[prefix + source], modified[prefix + target.Value]))
+                continue;
+            matches.Add((source, target.Value));
+            lastSource = source;
+        }
+
+        // Extend unique anchors with verified equal runs, including duplicates.
+        var expandedMatches = new List<(int Original, int Modified)>();
+        int previousSource = 0, previousTarget = 0;
         matches.Add((originalCount, modifiedCount));
         foreach ((int nextSource, int nextTarget) in matches)
         {
-            int paired = Math.Min(nextSource - source, nextTarget - target);
+            while (previousSource < nextSource && previousTarget < nextTarget &&
+                ElementsEqual(original[prefix + previousSource], modified[prefix + previousTarget]))
+                expandedMatches.Add((previousSource++, previousTarget++));
+            int endSource = nextSource, endTarget = nextTarget;
+            while (endSource > previousSource && endTarget > previousTarget &&
+                ElementsEqual(original[prefix + endSource - 1], modified[prefix + endTarget - 1]))
+            {
+                endSource--;
+                endTarget--;
+            }
+            while (endSource < nextSource)
+                expandedMatches.Add((endSource++, endTarget++));
+            if (nextSource < originalCount && nextTarget < modifiedCount)
+                expandedMatches.Add((nextSource, nextTarget));
+            previousSource = nextSource + 1;
+            previousTarget = nextTarget + 1;
+        }
+        if (!expandedMatches.Any(match => match.Original != match.Modified) ||
+            originalCount + modifiedCount - 2 * expandedMatches.Count > MaxUnalignedArrayItems)
+            return null;
+
+        return BuildAlignedArrayOperations(original, modified, path, prefix, originalCount, modifiedCount, expandedMatches, writeIndented);
+    }
+
+    private static List<JsonObject> BuildAlignedArrayOperations(
+        List<JsonElement> original, List<JsonElement> modified, string path, int prefix, int originalCount, int modifiedCount,
+        List<(int Original, int Modified)> matches, bool writeIndented)
+    {
+        var operations = new List<JsonObject>();
+        int sourceIndex = 0, targetIndex = 0;
+        matches.Add((originalCount, modifiedCount));
+        foreach ((int nextSource, int nextTarget) in matches)
+        {
+            int paired = Math.Min(nextSource - sourceIndex, nextTarget - targetIndex);
             for (int i = 0; i < paired; i++)
-                CollectDifferences(original[prefix + source + i], modified[prefix + target + i],
-                    AppendIndex(path, prefix + target + i), operations, writeIndented);
-            source += paired;
-            target += paired;
-            while (source < nextSource)
+                CollectDifferences(original[prefix + sourceIndex + i], modified[prefix + targetIndex + i],
+                    AppendIndex(path, prefix + targetIndex + i), operations, writeIndented);
+            sourceIndex += paired;
+            targetIndex += paired;
+            while (sourceIndex < nextSource)
             {
-                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix + target)));
-                source++;
+                operations.Add(CreateRemoveOperation(AppendIndex(path, prefix + targetIndex)));
+                sourceIndex++;
             }
-            while (target < nextTarget)
+            while (targetIndex < nextTarget)
             {
-                operations.Add(CreateAddOperation(AppendIndex(path, prefix + target), ElementToNode(modified[prefix + target])));
-                target++;
+                operations.Add(CreateAddOperation(AppendIndex(path, prefix + targetIndex), ElementToNode(modified[prefix + targetIndex])));
+                targetIndex++;
             }
-            source++;
-            target++;
+            sourceIndex++;
+            targetIndex++;
         }
         return operations;
     }
@@ -1281,6 +1612,7 @@ public static class JsonMorph
         private readonly JsonValueKind _kind;
         private readonly string? _text;
         private readonly bool? _boolean;
+        public int TextLength => _text?.Length ?? 0;
 
         public NodeFingerprint(JsonElement element)
         {
@@ -1410,8 +1742,43 @@ public static class JsonMorph
         int textDiffSize = CalculatePatchSize(new[] { textDiffOperation }, writeIndented);
         int replaceSize = CalculatePatchSize(new[] { replaceOperation }, writeIndented);
         List<JsonObject>? split = TrySplitTextDiff(path, original, modified, prefixLength, suffixLength);
-        if (split is not null && CalculatePatchSize(split, writeIndented) < Math.Min(textDiffSize, replaceSize))
+        int splitSize = split is null ? int.MaxValue : CalculatePatchSize(split, writeIndented);
+        if (split is not null && splitSize < Math.Min(textDiffSize, replaceSize))
         {
+            const int maxOperations = 4;
+            while (split.Count < maxOperations)
+            {
+                List<JsonObject>? best = null;
+                int bestSize = splitSize;
+                for (int i = 0; i < split.Count; i++)
+                {
+                    JsonObject payload = split[i][ValuePropertyName]!.AsObject();
+                    int start = payload[TextDiffStartPropertyName]!.GetValue<int>();
+                    int length = payload[TextDiffDeleteLengthPropertyName]!.GetValue<int>();
+                    string insertion = payload[TextDiffInsertTextPropertyName]!.GetValue<string>();
+                    if (length < 192 || insertion.Length < 192)
+                        continue;
+                    List<JsonObject>? nested = TrySplitTextDiff(path, original.Substring(start, length), insertion, 0, 0);
+                    if (nested is null)
+                        continue;
+                    foreach (JsonObject operation in nested)
+                        operation[ValuePropertyName]![TextDiffStartPropertyName] =
+                            operation[ValuePropertyName]![TextDiffStartPropertyName]!.GetValue<int>() + start;
+                    var candidate = new List<JsonObject>(split);
+                    candidate.RemoveAt(i);
+                    candidate.InsertRange(i, nested);
+                    int size = CalculatePatchSize(candidate, writeIndented);
+                    if (size < bestSize)
+                    {
+                        best = candidate;
+                        bestSize = size;
+                    }
+                }
+                if (best is null)
+                    break;
+                split = best;
+                splitSize = bestSize;
+            }
             foreach (JsonObject operation in split)
                 operations.Add(operation);
         }

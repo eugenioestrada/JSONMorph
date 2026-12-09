@@ -951,7 +951,7 @@ public sealed class GenerateTests
   }
 
   [TestMethod]
-  public void GeneratePatchLargeArrayReorderCanReplaceEntireArray()
+  public void GeneratePatchLargeArrayReorderIsSmallerThanReplacement()
   {
     const int length = 260;
     int[] originalValues = Enumerable.Range(0, length).ToArray();
@@ -964,11 +964,14 @@ public sealed class GenerateTests
 
     JsonNode? patchNode = JsonNode.Parse(patchJson);
     Assert.IsNotNull(patchNode, "Generated patch should parse to JSON.");
-    JsonArray operations = patchNode.AsArray();
-
-    Assert.AreEqual(1, operations.Count);
-    Assert.AreEqual("rp", operations[0]!["op"]!.GetValue<string>());
-    Assert.AreEqual("/values", operations[0]!["p"]!.GetValue<string>());
+    var replacement = new JsonArray(new JsonObject
+    {
+      ["op"] = "rp",
+      ["p"] = "/values",
+      ["v"] = JsonSerializer.SerializeToNode(rotatedValues)
+    });
+    string replacementJson = replacement.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    Assert.IsLessThan(System.Text.Encoding.UTF8.GetByteCount(replacementJson), System.Text.Encoding.UTF8.GetByteCount(patchJson));
     AssertJsonEquivalent(modifiedJson, JsonMorph.ApplyPatch(originalJson, patchJson));
   }
 
