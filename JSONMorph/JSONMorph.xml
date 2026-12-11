@@ -31,7 +31,7 @@
             Applies a patch with explicit output formatting.
             </summary>
             <param name="jsonDocument">The JSON document that will receive the patch.</param>
-            <param name="jsonPatch">The JSON patch array to apply.</param>
+            <param name="jsonPatch">The JSON patch array or supported compressed envelope to apply.</param>
             <param name="writeIndented">Whether to indent the resulting document.</param>
             <returns>The patched JSON document.</returns>
         </member>
@@ -40,7 +40,7 @@
             Applies a patch only if the current document matches the original base used to generate it.
             </summary>
             <param name="jsonDocument">The current JSON document.</param>
-            <param name="jsonPatch">The JSON patch array to apply.</param>
+            <param name="jsonPatch">The JSON patch array or supported compressed envelope to apply.</param>
             <param name="expectedBaseJson">The original base used to generate the patch.</param>
             <returns>The patched JSON document with indented formatting.</returns>
             <exception cref="T:System.ArgumentNullException">Thrown when any argument is null.</exception>
@@ -68,7 +68,7 @@
             Applies a sequence of patches with explicit output formatting.
             </summary>
             <param name="jsonDocument">The JSON document that will receive the patches.</param>
-            <param name="jsonPatches">The ordered collection of JSON patch arrays.</param>
+            <param name="jsonPatches">The ordered collection of JSON patch arrays or supported compressed envelopes.</param>
             <param name="writeIndented">Whether to indent the resulting document.</param>
             <returns>The patched JSON document.</returns>
         </member>
@@ -118,6 +118,16 @@
             <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
             <returns>A JSON patch array.</returns>
             <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
+        </member>
+        <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
+            <summary>Generates a patch with optional versioned per-patch Brotli compression.</summary>
+            <param name="originalJson">The baseline JSON document.</param>
+            <param name="modifiedJson">The updated JSON document.</param>
+            <param name="writeIndented">Whether to indent the patch, including its envelope.</param>
+            <param name="useExperimentalTextRanges">Allow experimental UTF-16 ranges.</param>
+            <param name="useUnicodeEncoding">Allow supported Unicode characters unescaped before comparing envelope size.</param>
+            <param name="useCompression">Allow a compressed envelope only when its complete UTF-8 representation is smaller.</param>
+            <returns>A legacy patch array or a versioned compressed envelope. Older readers cannot read envelopes.</returns>
         </member>
     </members>
 </doc>

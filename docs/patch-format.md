@@ -17,6 +17,51 @@ JSONMorph emits a compact JSON representation that mirrors the spirit of RFC 690
 
 Unknown operation codes cause `InvalidOperationException` during application.
 
+## Optional compressed envelope
+
+`GeneratePatch(before, after, writeIndented, useExperimentalTextRanges, useUnicodeEncoding, useCompression: true)`
+may return a JSON **object instead of an operation array**:
+
+```json
+{"jm":1,"codec":"br","bytes":1234,"sha256":"<64 hexadecimal characters>","data":"<canonical base64>"}
+```
+
+The example placeholders are illustrative, not an applicable patch. Version 1 requires exactly these five unique members:
+`jm` is integer 1; `codec` is `"br"`; `bytes` is the exact decompressed UTF-8 byte count;
+`sha256` is the SHA-256 of those bytes (generation uses uppercase hex); `data` is canonical padded base64 of a single Brotli stream.
+Member order does not matter. The generator uses .NET Brotli quality 4/window 22. The reader accepts valid Brotli streams regardless of encoder quality.
+
+The payload preserves the original patch text byte-for-byte, including operation metadata, escapes and whitespace.
+Selection compares the complete UTF-8 envelope against the already-selected complete patch, using the requested indentation for both.
+It never compresses patches shorter than 256 bytes or larger than 4 MiB; these and non-saving candidates return the original array unchanged.
+All existing generation signatures remain byte-identical. H5 and Unicode encoding can independently be enabled before compression.
+
+Application accepts both arrays and envelopes, including mixed `ApplyPatches` sequences and guarded base checks.
+The reader rejects unknown versions/codecs, missing/duplicate/extra members, invalid types/lengths, noncanonical base64,
+truncation, trailing bytes/concatenated streams, length/hash mismatches and invalid UTF-8.
+The decompressed text must be an operation array, never another envelope; normal operation validation and JSON depth 64 still apply.
+Envelope validation failures throw `InvalidOperationException`; malformed JSON retains `System.Text.Json` exceptions.
+An unsuccessful call returns no document.
+
+Hard limits for **compressed envelopes only**:
+
+- At most 6 Mi UTF-16 characters per envelope, checked before JSON parsing.
+- At most 4 MiB each of compressed and decompressed bytes; output is preallocated to the validated declared length.
+- Across one `ApplyPatch`/`ApplyPatches` call: at most 16 MiB decompressed bytes, 16 Mi UTF-16 envelope characters and 4,096 envelopes.
+- One bounded, nonrecursive Brotli decode must finish, consume every input byte and write exactly the declared length.
+
+These bounds limit decoding memory/work and repeated-envelope attacks; exceeding them fails explicitly rather than falling back.
+They do not bound historical patch arrays, the base document, operation execution, final document growth, or the caller's enumeration.
+Keep separate request/document/final-output limits, deadlines and concurrency controls at the service boundary.
+The checksum is not authentication: an adversary can recompute it; use authenticated storage/transport.
+Compression is not encryption, and may leak information through length when secrets and attacker-controlled content are compressed together.
+Avoid that combination. Patches still require their intended base and storage-level concurrency checks.
+Legacy operation semantics, including ambiguous array adds, are unchanged. Older readers cannot read envelopes.
+
+Use envelopes for individually stored/transmitted patches only when the end-to-end representation benefits.
+Whole-container gzip or already-compressed HTTP/storage can lose cross-patch redundancy and become larger with base64 envelopes.
+Managed allocation totals are not peak process memory, and CPU tradeoffs depend on corpus, runtime and load.
+
 ## Path Syntax
 
 Paths use the JSON Pointer standard:

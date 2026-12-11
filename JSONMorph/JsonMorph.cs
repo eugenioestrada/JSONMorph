@@ -100,7 +100,7 @@ public static class JsonMorph
     /// Applies a patch with explicit output formatting.
     /// </summary>
     /// <param name="jsonDocument">The JSON document that will receive the patch.</param>
-    /// <param name="jsonPatch">The JSON patch array to apply.</param>
+    /// <param name="jsonPatch">The JSON patch array or supported compressed envelope to apply.</param>
     /// <param name="writeIndented">Whether to indent the resulting document.</param>
     /// <returns>The patched JSON document.</returns>
     public static string ApplyPatch(string jsonDocument, string jsonPatch, bool writeIndented)
@@ -113,7 +113,7 @@ public static class JsonMorph
     /// Applies a patch only if the current document matches the original base used to generate it.
     /// </summary>
     /// <param name="jsonDocument">The current JSON document.</param>
-    /// <param name="jsonPatch">The JSON patch array to apply.</param>
+    /// <param name="jsonPatch">The JSON patch array or supported compressed envelope to apply.</param>
     /// <param name="expectedBaseJson">The original base used to generate the patch.</param>
     /// <returns>The patched JSON document with indented formatting.</returns>
     /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
@@ -157,7 +157,7 @@ public static class JsonMorph
     /// Applies a sequence of patches with explicit output formatting.
     /// </summary>
     /// <param name="jsonDocument">The JSON document that will receive the patches.</param>
-    /// <param name="jsonPatches">The ordered collection of JSON patch arrays.</param>
+    /// <param name="jsonPatches">The ordered collection of JSON patch arrays or supported compressed envelopes.</param>
     /// <param name="writeIndented">Whether to indent the resulting document.</param>
     /// <returns>The patched JSON document.</returns>
     public static string ApplyPatches(string jsonDocument, IEnumerable<string> jsonPatches, bool writeIndented)
@@ -172,6 +172,7 @@ public static class JsonMorph
         }
 
         var rangeBudget = new TextRangeBudget();
+        var compressedPatchBudget = new PatchCompression.Budget();
         foreach (string jsonPatch in jsonPatches)
         {
             if (jsonPatch is null)
@@ -179,7 +180,7 @@ public static class JsonMorph
                 throw new ArgumentException("Patch sequence cannot contain null entries.", nameof(jsonPatches));
             }
 
-            JsonArray operationsArray = ParsePatchArray(jsonPatch);
+            JsonArray operationsArray = ParsePatchArray(PatchCompression.Decode(jsonPatch, ref compressedPatchBudget));
             ApplyPatchOperations(ref root, operationsArray, rangeBudget);
         }
 
@@ -282,6 +283,21 @@ public static class JsonMorph
             ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
             : (writeIndented ? SerializerOptions : null);
         return operationsArray.ToJsonString(options);
+    }
+
+    /// <summary>Generates a patch with optional versioned per-patch Brotli compression.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the patch, including its envelope.</param>
+    /// <param name="useExperimentalTextRanges">Allow experimental UTF-16 ranges.</param>
+    /// <param name="useUnicodeEncoding">Allow supported Unicode characters unescaped before comparing envelope size.</param>
+    /// <param name="useCompression">Allow a compressed envelope only when its complete UTF-8 representation is smaller.</param>
+    /// <returns>A legacy patch array or a versioned compressed envelope. Older readers cannot read envelopes.</returns>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented,
+        bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useCompression)
+    {
+        string patch = GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding);
+        return useCompression ? PatchCompression.EncodeIfSmaller(patch, writeIndented) : patch;
     }
 
     private static List<JsonObject> GenerateBestOperations(JsonElement original, JsonElement modified,

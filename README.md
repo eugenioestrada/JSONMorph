@@ -80,8 +80,8 @@ Paths follow the [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) syntax. 
 ## Working With Patches
 
 - `GeneratePatch` returns an indented JSON array representing the operations needed to transform the original document into the modified document.
-- `ApplyPatch` consumes the patch array and returns a formatted JSON string containing the patched document.
-- `ApplyPatches` consumes an ordered collection of patch arrays and replays each one against the evolving document, making it easy to apply change logs without manual loops.
+- `ApplyPatch` consumes a patch array or supported compressed envelope and returns a formatted JSON string containing the patched document.
+- `ApplyPatches` consumes an ordered collection of patches (arrays or supported envelopes) and replays each one against the evolving document, making it easy to apply change logs without manual loops.
 - Text diff operations (`td`) only target string values. The payload uses compact keys (`s`, `dl`, `it`) and follows this structure:
 
   ```json
@@ -128,6 +128,18 @@ The existing two-argument overload deliberately retains historical behavior. In 
 The default size optimizations do not introduce new operation codes or change how old patches are read. Generated patches may use different existing operations, including array replacement, so older consumers must support the operations and indexed paths they receive.
 
 Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 using the default encoder than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
+
+### Optional Per-Patch Compression
+
+```csharp
+string patch = JsonMorph.GeneratePatch(original, updated, writeIndented: false,
+    useExperimentalTextRanges: false, useUnicodeEncoding: false, useCompression: true);
+string result = JsonMorph.ApplyPatch(original, patch);
+```
+
+This overload returns either the unchanged patch array or a versioned Brotli/base64 envelope, selected only when the **complete serialized patch** (including metadata and requested indentation) is strictly smaller in UTF-8. Existing overloads and defaults do not enable compression. Updated readers accept both; older readers reject envelopes. Enable this only after upgrading every reader.
+
+Compression suits independently stored/transmitted patches and adds generation CPU and decoding allocations. It can **increase** size when a whole batch/file or transport is already compressed; measure the final storage/transport representation rather than summing patch savings. SHA-256 detects corruption, not malicious tampering or base conflicts. See [Compressed envelopes](docs/patch-format.md#optional-compressed-envelope) for hard limits and security responsibilities.
 
 ## How JSONMorph Differs from RFC 6902
 
