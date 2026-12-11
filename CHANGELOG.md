@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add opt-in versioned per-patch Brotli envelopes, selected only when the complete patch shrinks. Updated readers accept historical arrays unchanged; decoding has integrity checks and per-patch/sequence budgets. Older readers cannot read envelopes; avoid combining them with already-compressed batches without measuring final size.
 - Add experimental opt-in versioned UTF-16 text ranges with bounded generation and application; existing generation defaults and historical patch semantics remain unchanged.
 
 All notable changes to this project will be documented in this file.
