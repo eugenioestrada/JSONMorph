@@ -26,6 +26,7 @@ public static class JsonMorph
     private const string RemoveOperationCode = "rm";
     private const string TextDiffOperationCode = "td";
     private const string TextRangeOperationCode = "h5";
+    private const string SharedArrayOperationCode = "ar";
     private const string MoveOperationCode = "mv";
     private const string CopyOperationCode = "cp";
     private const string ListDiffOperationCode = "ld";
@@ -77,6 +78,7 @@ public static class JsonMorph
         Remove,
         TextDiff,
         TextRange,
+        SharedArray,
         Move,
         Copy,
         ListDiff
@@ -172,6 +174,7 @@ public static class JsonMorph
         }
 
         var rangeBudget = new TextRangeBudget();
+        var arrayBudget = new SharedArrayBudget();
         foreach (string jsonPatch in jsonPatches)
         {
             if (jsonPatch is null)
@@ -180,7 +183,7 @@ public static class JsonMorph
             }
 
             JsonArray operationsArray = ParsePatchArray(jsonPatch);
-            ApplyPatchOperations(ref root, operationsArray, rangeBudget);
+            ApplyPatchOperations(ref root, operationsArray, rangeBudget, arrayBudget);
         }
 
         return root?.ToJsonString(writeIndented ? SerializerOptions : null) ?? "null";
@@ -200,12 +203,13 @@ public static class JsonMorph
         return ApplyPatches(jsonDocument, (IEnumerable<string>)jsonPatches);
     }
 
-    private static void ApplyPatchOperations(ref JsonNode? root, JsonArray operationsArray, TextRangeBudget? rangeBudget = null)
+    private static void ApplyPatchOperations(ref JsonNode? root, JsonArray operationsArray, TextRangeBudget? rangeBudget = null, SharedArrayBudget? arrayBudget = null)
     {
         rangeBudget ??= new TextRangeBudget();
+        arrayBudget ??= new SharedArrayBudget();
         foreach (PatchOperation operation in ToPatchOperations(operationsArray))
         {
-            ApplyOperation(ref root, operation, rangeBudget);
+            ApplyOperation(ref root, operation, rangeBudget, arrayBudget);
         }
     }
 
@@ -248,6 +252,17 @@ public static class JsonMorph
     /// <returns>A JSON patch array.</returns>
     /// <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding, useExperimentalSharedArrays: false);
+
+    /// <summary>Generates a patch, optionally allowing experimental shared-key array replacements.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Allow experimental text ranges.</param>
+    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final patch.</param>
+    /// <param name="useExperimentalSharedArrays">Allow versioned shared-key array replacements when the complete patch is smaller.</param>
+    /// <returns>A JSON patch array.</returns>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useExperimentalSharedArrays)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
@@ -262,6 +277,65 @@ public static class JsonMorph
             List<JsonObject> candidate = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
                 originalJson, modifiedJson.Length, writeIndented, true);
             if (CalculatePatchSize(candidate, writeIndented) < CalculatePatchSize(collectedOperations, writeIndented) &&
+                TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
+                TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
+                string.Equals(expected, actual, StringComparison.Ordinal))
+                collectedOperations = candidate;
+        }
+        if (useExperimentalSharedArrays)
+        {
+            int baselineSize = CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding);
+            string target = JsonNode.Parse(modifiedJson)?.ToJsonString() ?? "null";
+            if (!TryReplayGeneratedPlan(originalJson, collectedOperations, out string? baselineResult) ||
+                !string.Equals(baselineResult, target, StringComparison.Ordinal))
+            {
+                var repairs = new List<JsonObject>();
+                int work = 0;
+                bool repaired = false;
+                if (baselineResult is not null)
+                {
+                    using JsonDocument baselineDocument = JsonDocument.Parse(baselineResult);
+                    if (TryCollectOrderRepairs(baselineDocument.RootElement, modifiedDocument.RootElement, "", repairs, ref work))
+                    {
+                        var plan = collectedOperations.Select(op => (JsonObject)op.DeepClone()).Concat(repairs).ToList();
+                        if (CalculatePatchSize(plan, writeIndented) != int.MaxValue &&
+                            TryReplayGeneratedPlan(originalJson, plan, out string? result) && result == target)
+                        {
+                            collectedOperations = plan;
+                            repaired = true;
+                        }
+                    }
+                }
+                if (!repaired)
+                {
+                    var replacement = new List<JsonObject>
+                    {
+                        new() { [OpPropertyName] = ReplaceOperationCode, [PathPropertyName] = string.Empty,
+                            [ValuePropertyName] = ElementToNode(modifiedDocument.RootElement) }
+                    };
+                    if (CalculatePatchSize(replacement, writeIndented) == int.MaxValue ||
+                        !TryReplayGeneratedPlan(originalJson, replacement, out string? replacementResult) ||
+                        !string.Equals(replacementResult, target, StringComparison.Ordinal))
+                        throw new InvalidOperationException("Cannot generate an order-preserving patch for these documents.");
+                    collectedOperations = replacement;
+                }
+            }
+            var budget = new SharedArrayBudget();
+            var candidate = new List<JsonObject>(collectedOperations.Count);
+            bool changed = false;
+            foreach (JsonObject operation in collectedOperations)
+            {
+                JsonObject? encoded = operation[OpPropertyName]!.GetValue<string>() == ReplaceOperationCode
+                    ? SharedObjectArrays.TryEncode(operation, budget) : null;
+                if (encoded is not null && CalculatePatchSize([encoded], writeIndented, useUnicodeEncoding) < CalculatePatchSize([operation], writeIndented, useUnicodeEncoding))
+                {
+                    candidate.Add(encoded);
+                    changed = true;
+                }
+                else
+                    candidate.Add((JsonObject)operation.DeepClone());
+            }
+            if (changed && CalculatePatchSize(candidate, writeIndented, useUnicodeEncoding) < Math.Min(baselineSize, CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding)) &&
                 TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
                 TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
                 string.Equals(expected, actual, StringComparison.Ordinal))
@@ -282,6 +356,40 @@ public static class JsonMorph
             ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
             : (writeIndented ? SerializerOptions : null);
         return operationsArray.ToJsonString(options);
+    }
+
+    private static bool TryCollectOrderRepairs(JsonElement actual, JsonElement target, string path,
+        List<JsonObject> repairs, ref int work)
+    {
+        if (++work > 100_000 || actual.ValueKind != target.ValueKind)
+            return false;
+        if (target.ValueKind == JsonValueKind.Object)
+        {
+            JsonProperty[] left = actual.EnumerateObject().ToArray();
+            JsonProperty[] right = target.EnumerateObject().ToArray();
+            if (!left.Select(p => p.Name).SequenceEqual(right.Select(p => p.Name), StringComparer.Ordinal))
+            {
+                if (path.EndsWith("/", StringComparison.Ordinal) || repairs.Count >= 256)
+                    return false;
+                repairs.Add(new JsonObject { [OpPropertyName] = ReplaceOperationCode, [PathPropertyName] = path,
+                    [ValuePropertyName] = ElementToNode(target) });
+                return true;
+            }
+            for (int i = 0; i < right.Length; i++)
+                if (!TryCollectOrderRepairs(left[i].Value, right[i].Value, AppendPath(path, right[i].Name), repairs, ref work))
+                    return false;
+            return true;
+        }
+        if (target.ValueKind == JsonValueKind.Array)
+        {
+            if (actual.GetArrayLength() != target.GetArrayLength())
+                return false;
+            for (int i = 0; i < target.GetArrayLength(); i++)
+                if (!TryCollectOrderRepairs(actual[i], target[i], AppendPath(path, i.ToString(CultureInfo.InvariantCulture)), repairs, ref work))
+                    return false;
+            return true;
+        }
+        return actual.GetRawText() == target.GetRawText();
     }
 
     private static List<JsonObject> GenerateBestOperations(JsonElement original, JsonElement modified,
@@ -2177,7 +2285,7 @@ public static class JsonMorph
         return node ?? JsonValue.Create((object?)null)!;
     }
 
-    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented)
+    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented, bool useUnicodeEncoding = false)
     {
         var array = new JsonArray();
         foreach (JsonObject operation in operations)
@@ -2193,7 +2301,10 @@ public static class JsonMorph
             array.Add(operation.DeepClone());
         }
 
-        return Encoding.UTF8.GetByteCount(array.ToJsonString(writeIndented ? SerializerOptions : null));
+        JsonSerializerOptions? options = useUnicodeEncoding
+            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
+            : (writeIndented ? SerializerOptions : null);
+        return Encoding.UTF8.GetByteCount(array.ToJsonString(options));
     }
 
     private static bool FitsPatchDepth(JsonNode? node, int parentDepth)
@@ -2420,13 +2531,14 @@ public static class JsonMorph
             RemoveOperationCode => PatchOperationKind.Remove,
             TextDiffOperationCode => PatchOperationKind.TextDiff,
             TextRangeOperationCode => PatchOperationKind.TextRange,
+            SharedArrayOperationCode => PatchOperationKind.SharedArray,
             MoveOperationCode => PatchOperationKind.Move,
             CopyOperationCode => PatchOperationKind.Copy,
             ListDiffOperationCode => PatchOperationKind.ListDiff,
             _ => throw new InvalidOperationException($"Unsupported operation '{opCode}'.")
         };
 
-    private static void ApplyOperation(ref JsonNode? root, PatchOperation operation, TextRangeBudget rangeBudget)
+    private static void ApplyOperation(ref JsonNode? root, PatchOperation operation, TextRangeBudget rangeBudget, SharedArrayBudget arrayBudget)
     {
         switch (operation.Kind)
         {
@@ -2444,6 +2556,9 @@ public static class JsonMorph
                 break;
             case PatchOperationKind.TextRange:
                 ApplyTextRange(ref root, operation.Path, operation.Value, rangeBudget);
+                break;
+            case PatchOperationKind.SharedArray:
+                ApplyReplace(ref root, operation.Path, SharedObjectArrays.Decode(operation.Value, arrayBudget));
                 break;
             case PatchOperationKind.Move:
                 ApplyMove(ref root, operation.Path, operation.FromPath);
