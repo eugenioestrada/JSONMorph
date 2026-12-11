@@ -43,11 +43,12 @@ public sealed class ConsolidatedGenerationTests
         int sharedWins = 0;
         foreach (int seed in new[] { 10, 42, 913 })
         foreach (bool indented in new[] { false, true })
+        foreach (int rowCount in new[] { 10, 20, 50, 100, 200, 500 })
         {
             var random = new Random(seed);
             var rows = new JsonArray();
             var values = new JsonArray();
-            for (int i = 0; i < 50; i++)
+            for (int i = 0; i < rowCount; i++)
             {
                 string text = Convert.ToHexString(RandomBytes(random, 18));
                 rows.Add(new JsonObject { ["longPropertyName"] = i, ["anotherLongPropertyName"] = text });
@@ -75,8 +76,10 @@ public sealed class ConsolidatedGenerationTests
             string generated = JsonMorph.GeneratePatch("[]", rows.ToJsonString(), indented);
             int ordinarySize = EncodedSize(ordinary, indented);
             int sharedSize = EncodedSize(encoded, indented);
-            ordinaryWins += ordinarySize < sharedSize ? 1 : 0;
-            sharedWins += sharedSize < ordinarySize ? 1 : 0;
+            bool bothCompressed = ordinarySize < Encoding.UTF8.GetByteCount(ordinary) &&
+                sharedSize < Encoding.UTF8.GetByteCount(encoded);
+            ordinaryWins += bothCompressed && ordinarySize < sharedSize ? 1 : 0;
+            sharedWins += bothCompressed && sharedSize < ordinarySize ? 1 : 0;
             int minimum = Math.Min(ordinarySize, sharedSize);
             Assert.IsLessThanOrEqualTo(minimum, Encoding.UTF8.GetByteCount(generated));
             Assert.AreEqual(rows.ToJsonString(), JsonMorph.ApplyPatch("[]", generated, false));
