@@ -35,7 +35,7 @@ The empty path (`""`) or root (`"/"`) refers to the root document. This legacy r
 
 ### Experimental text ranges
 
-Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists.
+Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting using the default encoder, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists. If Unicode output encoding is also enabled, the chosen H5 patch is not necessarily smaller after that final encoding.
 
 ```json
 {"op":"h5","p":"/text","v":{"version":1,"parts":[{"r":[3,2]},{"t":"!"},{"r":[0,3]}]}}

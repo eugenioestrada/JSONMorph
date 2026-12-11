@@ -38,6 +38,32 @@ public sealed class GenerateTests
   }
 
   [TestMethod]
+  [DataRow(false, false)]
+  [DataRow(true, false)]
+  [DataRow(false, true)]
+  [DataRow(true, true)]
+  public void UnicodeOutputIsOptInAndPreservesEscapingAndReplay(bool indented, bool textRanges)
+  {
+    const string before = """{"café<&>":"old"}""";
+    const string after = """{"café<&>":"漢字 café <script>&'\"\\\n\u2028 😀"}""";
+
+    string baseline = JsonMorph.GeneratePatch(before, after, indented, textRanges);
+    string explicitDefault = JsonMorph.GeneratePatch(before, after, indented, textRanges, false);
+    string unicode = JsonMorph.GeneratePatch(before, after, indented, textRanges, true);
+
+    Assert.AreEqual(baseline, explicitDefault);
+    Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(baseline), JsonNode.Parse(unicode)));
+    StringAssert.Contains(unicode, "café");
+    StringAssert.Contains(unicode, "漢字");
+    Assert.IsFalse(unicode.Contains('<') || unicode.Contains('>') || unicode.Contains('&') || unicode.Contains('\''));
+    StringAssert.Contains(unicode, "\\u2028");
+    StringAssert.Contains(unicode, "\\u0022");
+    StringAssert.Contains(unicode, "\\\\");
+    AssertJsonEquivalent(after, JsonMorph.ApplyPatch(before, unicode));
+    AssertJsonEquivalent(after, JsonMorph.ApplyPatch(before, baseline));
+  }
+
+  [TestMethod]
   public void GenerateReplacePatchTest()
   {
     string originalJson = """
