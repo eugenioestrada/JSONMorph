@@ -65,6 +65,7 @@ The generated patch uses these operation codes:
 | Replace   | `rp` | Replace the value at a path. |
 | Text Diff | `td` | Apply an in-place diff to a string by specifying a start index, delete length, and inserted text. |
 | Text Ranges | `h5` | Experimental opt-in, versioned UTF-16 ranges and literals. |
+| Shared Array | `ar` | Experimental opt-in, versioned replacement of an array of objects with shared ordered keys. |
 | Add       | `a`  | Add a value at a path. Can append to arrays or set object properties. |
 | Remove    | `rm` | Remove the value at a path. |
 | Move      | `mv` | Relocate a value from the `from` path to `path` without cloning. |
@@ -119,6 +120,8 @@ The existing two-argument overload deliberately retains historical behavior. In 
 The default size optimizations do not introduce new operation codes or change how old patches are read. Generated patches may use different existing operations, including array replacement, so older consumers must support the operations and indexed paths they receive.
 
 Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
+
+Shared-key array generation is separately opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: false, useExperimentalSharedArrays: true)`. It may emit `ar` only when the complete patch is smaller than the corresponding patch without shared arrays. The opt-in also preserves target property order when the historical generator would change it, which can increase the patch size. Older readers cannot read `ar`; update all consumers before enabling it. See [Shared arrays](docs/patch-format.md#experimental-shared-arrays) for format and limits.
 
 ## How JSONMorph Differs from RFC 6902
 

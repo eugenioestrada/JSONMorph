@@ -9,6 +9,7 @@ JSONMorph emits a compact JSON representation that mirrors the spirit of RFC 690
 | `rp` | replace  | Replace the item located at pointer `p` with value `v`. Requires the `v` member. |
 | `td` | textDiff | Apply an in-place modification to a string value. Payload must include `s`, `dl`, and `it`. |
 | `h5` | textRanges | Experimental versioned UTF-16 ranges and literals; opt-in generation only. |
+| `ar` | sharedArray | Experimental versioned replacement of an array of objects with shared ordered keys; opt-in generation only. |
 | `a`  | add      | Insert or set value `v` at pointer `p`. When `p` targets an array index equal to the array length, the value is appended. |
 | `rm` | remove   | Remove the item located at pointer `p`. Cannot include `v`. |
 | `mv` | move     | Move the value located at pointer `f` to pointer `p`. Requires the `f` member. |
@@ -32,6 +33,24 @@ Examples:
 The empty path (`""`) or root (`"/"`) refers to the root document. This legacy rule differs from JSON Pointer: `/` cannot address a root property with an empty name. A trailing empty segment is also ambiguous for generated target paths; the generator uses a safe ancestor replacement where possible. Do not reinterpret existing stored paths.
 
 ## Operation Shapes
+
+### Experimental shared arrays
+
+Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: false, useExperimentalSharedArrays: true)`. The two experimental options may also be enabled together. Existing overloads and default generation remain unchanged.
+
+```json
+{"op":"ar","p":"/items","v":{"version":1,"keys":["name","score"],"values":["A",1,"B",null]}}
+```
+
+`ar` has the same target and replacement semantics as `rp`. Version 1 accepts exactly `version`, `keys`, and `values`: `keys` is a nonempty array of unique strings in property order; `values` contains consecutive rows of `keys.Length` JSON values. Values can include nulls, arrays, and objects. The count must be a positive multiple of the number of keys. The example replaces the target with `[{"name":"A","score":1},{"name":"B","score":null}]`.
+
+The generator only considers replacement operations whose array elements have exactly the same keys in the same order. It selects `ar` only when the complete serialized UTF-8 patch, including metadata, is strictly smaller than both the corresponding patch without `ar` and the corrected plan, and replay is identical. Selection uses the requested formatting. It does not search every possible encoding.
+
+The opt-in also checks that the generated result retains the target's property order. When the historical plan does not, it appends targeted replacements or falls back to a root replacement; this may make the complete patch larger than the historical plan. If an applicable order-preserving plan cannot be represented within the existing patch-depth limit, generation throws `InvalidOperationException`. Existing overloads retain their historical behavior.
+
+Each shared array is limited to 8,192 rows, 256 keys, and 1,024 UTF-16 units per key. A budget of one million units bounds expanded property-name characters, cells and rows across the experimental generation pass or across one `ApplyPatch`/`ApplyPatches` call. Exceeding generation limits leaves the ordinary plan unchanged; invalid payloads or exhausted application budgets throw `InvalidOperationException`. JSON parsing happens before these checks: independently limit untrusted patch and document sizes.
+
+Updated readers accept historical patches unchanged; older readers reject `ar`. Enable it only when every consumer supports it. Keep the original base and account for extra generation time, allocation, and possible order-repair overhead. The encoding is experimental.
 
 ### Experimental text ranges
 
