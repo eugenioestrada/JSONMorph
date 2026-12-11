@@ -39,7 +39,7 @@ public sealed class AdditionalImprovementTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual(1, operations.Count);
             Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/0", operations[0]!["f"]!.GetValue<string>());
@@ -55,7 +55,7 @@ public sealed class AdditionalImprovementTests
         const string original = """[{"id":1,"body":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":2,"body":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]""";
         const string modified = """[{"body":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":2},{"body":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","id":1}]""";
         string patch = JsonMorph.GeneratePatch(original, modified, false);
-        Assert.AreEqual("mv", JsonNode.Parse(patch)![0]!["op"]!.GetValue<string>());
+        Assert.AreEqual("mv", PatchTestHelpers.ParseOperations(patch)[0]!["op"]!.GetValue<string>());
         Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
     }
 

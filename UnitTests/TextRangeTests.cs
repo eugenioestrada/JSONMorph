@@ -9,7 +9,7 @@ namespace UnitTests;
 public sealed class TextRangeTests
 {
     [TestMethod]
-    public void OptInSelectsSmallerCompletePatchAndDefaultsRemainUnchanged()
+    public void DefaultSelectsTextRangesAndReplays()
     {
         string a = Block(1);
         string b = Block(2);
@@ -19,18 +19,14 @@ public sealed class TextRangeTests
 
         foreach (bool indented in new[] { false, true })
         {
-            string baseline = JsonMorph.GeneratePatch(before, after, indented);
-            string patch = JsonMorph.GeneratePatch(before, after, indented, useExperimentalTextRanges: true);
-            Assert.AreEqual(baseline, JsonMorph.GeneratePatch(before, after, indented, useExperimentalTextRanges: false));
-            Assert.IsTrue(patch.Contains("\"h5\"", StringComparison.Ordinal), patch);
-            Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(patch));
-            Assert.AreEqual(JsonMorph.ApplyPatch(before, baseline, indented), JsonMorph.ApplyPatch(before, patch, indented));
+            string patch = JsonMorph.GeneratePatch(before, after, indented);
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).Any(op => op!["op"]!.GetValue<string>() == "h5"), patch);
+            Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
         }
         Assert.AreEqual(JsonMorph.GeneratePatch(before, after, true), JsonMorph.GeneratePatch(before, after));
         string localBefore = JsonSerializer.Serialize(new { text = a });
         string localAfter = JsonSerializer.Serialize(new { text = a + "!" });
-        Assert.AreEqual(JsonMorph.GeneratePatch(localBefore, localAfter, false),
-            JsonMorph.GeneratePatch(localBefore, localAfter, false, true));
+        Assert.AreEqual(localAfter, JsonMorph.ApplyPatch(localBefore, JsonMorph.GeneratePatch(localBefore, localAfter, false), false));
     }
 
     [TestMethod]
@@ -85,7 +81,7 @@ public sealed class TextRangeTests
         string same = MakePatch(["""{"r":[0,65536]}"""]);
         Assert.ThrowsExactly<InvalidOperationException>(() => JsonMorph.ApplyPatches(big, Enumerable.Repeat(same, 9), false));
         string changed = JsonSerializer.Serialize(new string('x', 65536) + "z");
-        Assert.AreEqual(JsonMorph.GeneratePatch(big, changed, false), JsonMorph.GeneratePatch(big, changed, false, true));
+        Assert.AreEqual(changed, JsonMorph.ApplyPatch(big, JsonMorph.GeneratePatch(big, changed, false), false));
     }
 
     [TestMethod]
@@ -94,12 +90,11 @@ public sealed class TextRangeTests
         string[] blocks = Enumerable.Range(0, 130).Select(i => Block(i)[..24]).ToArray();
         string before = JsonSerializer.Serialize(string.Concat(blocks));
         string after = JsonSerializer.Serialize(string.Join("|", blocks.Reverse()));
-        Assert.AreEqual(JsonMorph.GeneratePatch(before, after, false), JsonMorph.GeneratePatch(before, after, false, true));
+        Assert.AreEqual(after, JsonMorph.ApplyPatch(before, JsonMorph.GeneratePatch(before, after, false), false));
 
         string longBefore = JsonSerializer.Serialize(LongBlock(100, 64000));
         string longAfter = JsonSerializer.Serialize(LongBlock(200, 64000));
-        Assert.AreEqual(JsonMorph.GeneratePatch(longBefore, longAfter, false),
-            JsonMorph.GeneratePatch(longBefore, longAfter, false, true));
+        Assert.AreEqual(longAfter, JsonMorph.ApplyPatch(longBefore, JsonMorph.GeneratePatch(longBefore, longAfter, false), false));
     }
 
     [TestMethod]
@@ -109,8 +104,8 @@ public sealed class TextRangeTests
         string b = Block(11);
         string before = JsonSerializer.Serialize(a + "😀" + b);
         string after = JsonSerializer.Serialize(b + "🍀" + a + "😀" + b);
-        string patch = JsonMorph.GeneratePatch(before, after, false, true);
-        Assert.IsTrue(patch.Contains("\"h5\"", StringComparison.Ordinal));
+        string patch = JsonMorph.GeneratePatch(before, after, false);
+        Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).Any(op => op!["op"]!.GetValue<string>() == "h5"));
         Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
     }
 

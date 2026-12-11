@@ -17,7 +17,7 @@ public sealed class CopyBeforeOverwriteTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual("cp", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/a~1~0", operations[0]!["f"]!.GetValue<string>());
             Assert.AreEqual("/destination", operations[0]!["p"]!.GetValue<string>());
@@ -37,7 +37,7 @@ public sealed class CopyBeforeOverwriteTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             int copy = operations.Select((op, index) => (op, index)).Single(x =>
                 x.op!["op"]!.GetValue<string>() == "cp" && x.op["p"]!.GetValue<string>() == "/items/0").index;
             Assert.AreEqual("rm", operations[copy + 1]!["op"]!.GetValue<string>());
@@ -55,7 +55,7 @@ public sealed class CopyBeforeOverwriteTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(operations.Any(op => op!["v"] is not null));
             Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
@@ -72,7 +72,7 @@ public sealed class CopyBeforeOverwriteTests
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
             Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op =>
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op =>
                 op!["op"]!.GetValue<string>() == "cp" && op["p"]!.GetValue<string>() == "/destination"));
         }
     }
@@ -87,7 +87,7 @@ public sealed class CopyBeforeOverwriteTests
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
             Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op =>
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op =>
                 op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/items/0"));
         }
     }
@@ -102,7 +102,7 @@ public sealed class CopyBeforeOverwriteTests
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
             Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op =>
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op =>
                 op!["op"]!.GetValue<string>() == "cp" && op["p"]!.GetValue<string>() == "/copy"));
         }
     }
@@ -117,7 +117,7 @@ public sealed class CopyBeforeOverwriteTests
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
             Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
         }
     }
 

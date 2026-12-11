@@ -30,7 +30,7 @@ public sealed class InteriorArrayTests
             string original = nested ? JsonSerializer.Serialize(new Dictionary<string, object?> { ["a/~"] = before }) : JsonSerializer.Serialize(before);
             string target = nested ? JsonSerializer.Serialize(new Dictionary<string, object?> { ["a/~"] = after }) : JsonSerializer.Serialize(after);
             string patch = JsonMorph.GeneratePatch(original, target, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "rm"));
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "a"));
             Assert.IsTrue(operations.All(op => op!["op"]!.GetValue<string>() is "rm" or "a"));
@@ -51,7 +51,7 @@ public sealed class InteriorArrayTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, target, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/source"));
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "rm" && op["p"]!.GetValue<string>().StartsWith("/items/", StringComparison.Ordinal)));
             Assert.AreEqual(target, JsonMorph.ApplyPatch(original, patch, false));
@@ -88,7 +88,7 @@ public sealed class InteriorArrayTests
                 string patch = JsonMorph.GeneratePatch(original, target, indented);
                 Assert.AreEqual(target, JsonMorph.ApplyPatch(original, patch, false), $"total={total}");
                 if (total == 256)
-                    Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "rm"));
+                    Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "rm"));
             }
         }
     }
