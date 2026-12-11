@@ -8,8 +8,8 @@ JSONMorph emits a compact JSON representation that mirrors the spirit of RFC 690
 | ---- | -------- | ------- |
 | `rp` | replace  | Replace the item located at pointer `p` with value `v`. Requires the `v` member. |
 | `td` | textDiff | Apply an in-place modification to a string value. Payload must include `s`, `dl`, and `it`. |
-| `h5` | textRanges | Experimental versioned UTF-16 ranges and literals; opt-in generation only. |
-| `ar` | sharedArray | Experimental versioned replacement of an array of objects with shared ordered keys; opt-in generation only. |
+| `h5` | textRanges | Versioned UTF-16 ranges and literals. |
+| `ar` | sharedArray | Versioned replacement of an array of objects with shared ordered keys. |
 | `a`  | add      | Insert or set value `v` at pointer `p`. When `p` targets an array index equal to the array length, the value is appended. |
 | `rm` | remove   | Remove the item located at pointer `p`. Cannot include `v`. |
 | `mv` | move     | Move the value located at pointer `f` to pointer `p`. Requires the `f` member. |
@@ -18,10 +18,9 @@ JSONMorph emits a compact JSON representation that mirrors the spirit of RFC 690
 
 Unknown operation codes cause `InvalidOperationException` during application.
 
-## Optional compressed envelope
+## Compressed envelope
 
-`GeneratePatch(before, after, writeIndented, useExperimentalTextRanges, useUnicodeEncoding, useExperimentalSharedArrays, useCompression: true)`
-may return a JSON **object instead of an operation array**:
+`GeneratePatch` may return a JSON **object instead of an operation array**:
 
 ```json
 {"jm":1,"codec":"br","bytes":1234,"sha256":"<64 hexadecimal characters>","data":"<canonical base64>"}
@@ -33,9 +32,10 @@ The example placeholders are illustrative, not an applicable patch. Version 1 re
 Member order does not matter. The generator uses .NET Brotli quality 4/window 22. The reader accepts valid Brotli streams regardless of encoder quality.
 
 The payload preserves the original patch text byte-for-byte, including operation metadata, escapes and whitespace.
-Selection compares the complete UTF-8 envelope against the already-selected complete patch, using the requested indentation for both.
+Selection compares complete UTF-8 candidates after optional envelope encoding, using the requested indentation.
 It never compresses patches shorter than 256 bytes or larger than 4 MiB; these and non-saving candidates return the original array unchanged.
-All existing generation signatures remain byte-identical. H5, Unicode encoding and shared arrays can independently be enabled before compression. The complete patch comparison uses the same flags with compression disabled, so the envelope must provide incremental savings over that exact patch.
+The generator compares bounded plans with and without text ranges and shared arrays, including their compressed representations. It does not search every possible combination. Supported Unicode appears directly where the .NET encoder permits; JSON must not be inserted directly into HTML, attributes, or scripts.
+The obsolete optimization-flag overloads remain callable for source and binary compatibility, but all flags are ignored. Their generated output may therefore differ from earlier releases, and projects treating obsolete warnings as errors need to remove those arguments.
 
 Application accepts both arrays and envelopes, including mixed `ApplyPatches` sequences and guarded base checks.
 The reader rejects unknown versions/codecs, missing/duplicate/extra members, invalid types/lengths, noncanonical base64,
@@ -59,7 +59,7 @@ Compression is not encryption, and may leak information through length when secr
 Avoid that combination. Patches still require their intended base and storage-level concurrency checks.
 Legacy operation semantics, including ambiguous array adds, are unchanged. Older readers cannot read envelopes.
 
-Use envelopes for individually stored/transmitted patches only when the end-to-end representation benefits.
+Envelopes are selected for individual patches, not an entire batch or transport.
 Whole-container gzip or already-compressed HTTP/storage can lose cross-patch redundancy and become larger with base64 envelopes.
 Managed allocation totals are not peak process memory, and CPU tradeoffs depend on corpus, runtime and load.
 
@@ -79,9 +79,7 @@ The empty path (`""`) or root (`"/"`) refers to the root document. This legacy r
 
 ## Operation Shapes
 
-### Experimental shared arrays
-
-Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: false, useUnicodeEncoding: false, useExperimentalSharedArrays: true)`. Both experimental options and Unicode output may also be enabled together. Existing overloads and default generation remain unchanged.
+### Shared arrays
 
 ```json
 {"op":"ar","p":"/items","v":{"version":1,"keys":["name","score"],"values":["A",1,"B",null]}}
@@ -89,17 +87,17 @@ Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRang
 
 `ar` has the same target and replacement semantics as `rp`. Version 1 accepts exactly `version`, `keys`, and `values`: `keys` is a nonempty array of unique strings in property order; `values` contains consecutive rows of `keys.Length` JSON values. Values can include nulls, arrays, and objects. The count must be a positive multiple of the number of keys. The example replaces the target with `[{"name":"A","score":1},{"name":"B","score":null}]`.
 
-The generator only considers replacement operations whose array elements have exactly the same keys in the same order. It selects `ar` only when the complete serialized UTF-8 patch, including metadata, is strictly smaller than both the corresponding patch without `ar` and the corrected plan, and replay is identical. Selection uses the requested formatting and output encoder. It does not search every possible encoding.
+The generator only considers replacement operations whose array elements have exactly the same keys in the same order. It compares the final serialized or compressed patch with the corresponding plan without `ar`, and requires identical replay. It does not search every possible subset of replacements.
 
-The opt-in also checks that the generated result retains the target's property order. When the historical plan does not, it appends targeted replacements or falls back to a root replacement; this may make the complete patch larger than the historical plan. If an applicable order-preserving plan cannot be represented within the existing patch-depth limit, generation throws `InvalidOperationException`. Existing overloads retain their historical behavior.
+Generation also checks that the generated result retains the target's property order. When the historical plan does not, it appends targeted replacements or falls back to a root replacement; this may make the complete patch larger than the historical plan. If an applicable order-preserving plan cannot be represented within the existing patch-depth limit, generation throws `InvalidOperationException`. Inputs with duplicate property names follow legacy generation behavior instead; application of operations against duplicate names can fail.
 
-Each shared array is limited to 8,192 rows, 256 keys, and 1,024 UTF-16 units per key. A budget of one million units bounds expanded property-name characters, cells and rows across the experimental generation pass or across one `ApplyPatch`/`ApplyPatches` call. Exceeding generation limits leaves the ordinary plan unchanged; invalid payloads or exhausted application budgets throw `InvalidOperationException`. JSON parsing happens before these checks: independently limit untrusted patch and document sizes.
+Each shared array is limited to 8,192 rows, 256 keys, and 1,024 UTF-16 units per key. A budget of one million units bounds expanded property-name characters, cells and rows across each generation candidate or across one `ApplyPatch`/`ApplyPatches` call. Exceeding generation limits leaves the ordinary plan unchanged; invalid payloads or exhausted application budgets throw `InvalidOperationException`. JSON parsing happens before these checks: independently limit untrusted patch and document sizes.
 
-Updated readers accept historical patches unchanged; older readers reject `ar`. Enable it only when every consumer supports it. Keep the original base and account for extra generation time, allocation, and possible order-repair overhead. The encoding is experimental.
+Updated readers accept historical patches unchanged; older readers reject `ar`. Keep the original base and account for extra generation time, allocation, and possible order-repair overhead.
 
-### Experimental text ranges
+### Text ranges
 
-Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting using the default encoder, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists. If Unicode output encoding is also enabled, the chosen H5 patch is not necessarily smaller after that final encoding.
+The generator considers text range candidates automatically and compares final UTF-8 sizes after compression, including version and operation metadata. Candidate construction has additional local size and work limits, so it may fall back even when a smaller range encoding exists.
 
 ```json
 {"op":"h5","p":"/text","v":{"version":1,"parts":[{"r":[3,2]},{"t":"!"},{"r":[0,3]}]}}
@@ -107,11 +105,11 @@ Enable generation with `GeneratePatch(before, after, writeIndented, useExperimen
 
 `p` identifies an existing string, including a root or array element, using the existing path rules. Each `r` is `[start, length]` in UTF-16 code units of the string at the time of this operation, not bytes or Unicode scalar values. Ranges may repeat or reorder; `t` is a literal string. Concatenating the parts replaces the target. An empty `parts` array produces an empty string. Version 1 accepts only `version` and `parts` in the payload and exactly one of `r` or `t` in each part. Ranges must have nonnegative starts, positive lengths, stay within the source and not split a surrogate pair; literals must be well-formed UTF-16. Unsupported versions and invalid payloads are rejected.
 
-Generation limits each source and target to 65,536 UTF-16 units, 256 parts, 16 candidates per eight-unit anchor, and one million total work units across the experimental generation pass. Exhaustion falls back to the default plan. Application limits each source and result to 65,536 units and each operation to 256 parts; across one `ApplyPatch` or `ApplyPatches` call it also limits H5 work to one million units and 4,096 parts. Exceeding an application limit throws `InvalidOperationException`. These limits apply only to H5, not historical operations. JSON parsing occurs before H5 validation; callers must separately bound untrusted document and patch sizes.
+Generation limits each source and target to 65,536 UTF-16 units, 256 parts, 16 candidates per eight-unit anchor, and one million total work units across the text-range generation pass. Exhaustion falls back to the ordinary plan. Application limits each source and result to 65,536 units and each operation to 256 parts; across one `ApplyPatch` or `ApplyPatches` call it also limits H5 work to one million units and 4,096 parts. Exceeding an application limit throws `InvalidOperationException`. These limits apply only to H5, not historical operations. JSON parsing occurs before H5 validation; callers must separately bound untrusted document and patch sizes.
 
-Updated readers accept both H5 and historical patches with their existing semantics. Older readers reject H5; enable it only when all consumers understand it. Keep the original base: ranges are not merge instructions. H5 is experimental and may change before stabilization.
+Updated readers accept both H5 and historical patches with their existing semantics. Older readers reject H5. Keep the original base: ranges are not merge instructions.
 
-**Synthetic measurement:** `dotnet run --project benchmarks\H5Benchmarks\H5Benchmarks.csproj -c Release` measures four deterministic synthetic pairs, 5 warmups and 100 iterations per case and format, with .NET 10 on Windows. The compact totals were 9,324 bytes default versus 3,317 opt-in; indented totals were 9,671 versus 4,009. Local and unrelated edits fell back; reordered and Unicode cases selected H5. Across the four compact cases, generation p50 was 0.039–0.133 ms default versus 0.256–0.530 ms opt-in, p95 0.066–0.150 versus 0.474–1.323 ms, and median allocations 68–168 KB versus 575–1,228 KB. Application p50 was 0.008–0.023 versus 0.007–0.024 ms, p95 0.008–0.029 versus 0.009–0.025 ms, with median allocations 14–60 KB versus 14–67 KB. These per-case ranges are not pooled percentiles; allocations are managed bytes per operation, not peak memory. Timing varies by machine and load, and synthetic cases do not establish savings or performance for real data.
+`dotnet run --project benchmarks\H5Benchmarks\H5Benchmarks.csproj -c Release` measures four deterministic synthetic pairs, with 5 warmups and 100 iterations per case and format. Allocations are managed bytes per operation, not peak memory. Results vary by machine and load and do not establish performance for real data.
 
 ### Replace
 

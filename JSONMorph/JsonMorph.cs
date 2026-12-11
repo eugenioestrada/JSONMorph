@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -90,7 +91,7 @@ public static class JsonMorph
     /// Applies a JSON patch document to a JSON payload and returns the transformed JSON.
     /// </summary>
     /// <param name="jsonDocument">The JSON document that will receive the patch.</param>
-    /// <param name="jsonPatch">The JSON patch to apply. The document must be an array of operations encoded with <c>op</c>, <c>p</c>, and optional <c>v</c> members. Text diff (<c>td</c>) operations expect an object payload with <c>s</c>, <c>dl</c>, and <c>it</c>.</param>
+    /// <param name="jsonPatch">An operation array or supported compressed envelope. Text diff (<c>td</c>) operations expect an object payload with <c>s</c>, <c>dl</c>, and <c>it</c>.</param>
     /// <returns>The patched JSON document serialized with indented formatting.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="jsonDocument"/> or <paramref name="jsonPatch"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when the JSON payload or patch cannot be parsed.</exception>
@@ -219,9 +220,10 @@ public static class JsonMorph
     /// </summary>
     /// <param name="originalJson">The baseline JSON document.</param>
     /// <param name="modifiedJson">The updated JSON document to compare against the baseline.</param>
-    /// <returns>A JSON patch array containing operations that transform the original document.</returns>
+    /// <returns>A patch array or compressed envelope that transforms the original document.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="originalJson"/> or <paramref name="modifiedJson"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when either JSON document cannot be parsed.</exception>
+    /// <remarks>Generated JSON is not safe for direct insertion into HTML or JavaScript; use context-specific encoding.</remarks>
     public static string GeneratePatch(string originalJson, string modifiedJson)
         => GeneratePatch(originalJson, modifiedJson, writeIndented: true);
 
@@ -231,150 +233,162 @@ public static class JsonMorph
     /// <param name="originalJson">The baseline JSON document.</param>
     /// <param name="modifiedJson">The updated JSON document.</param>
     /// <param name="writeIndented">Whether to indent the generated patch.</param>
-    /// <returns>A JSON patch array.</returns>
+    /// <returns>A patch array or compressed envelope.</returns>
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented)
-        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges: false);
-
-    /// <summary>Generates a patch, optionally allowing experimental versioned UTF-16 text ranges.</summary>
-    /// <param name="originalJson">The baseline JSON document.</param>
-    /// <param name="modifiedJson">The updated JSON document.</param>
-    /// <param name="writeIndented">Whether to indent the generated patch.</param>
-    /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
-    /// <returns>A JSON patch array.</returns>
-    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges)
-        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding: false);
-
-    /// <summary>Generates a patch with optional Unicode output encoding.</summary>
-    /// <param name="originalJson">The baseline JSON document.</param>
-    /// <param name="modifiedJson">The updated JSON document.</param>
-    /// <param name="writeIndented">Whether to indent the generated patch.</param>
-    /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
-    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
-    /// <returns>A JSON patch array.</returns>
-    /// <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
-    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding)
-        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding, useExperimentalSharedArrays: false);
-
-    /// <summary>Generates a patch, optionally allowing experimental shared-key array replacements.</summary>
-    /// <param name="originalJson">The baseline JSON document.</param>
-    /// <param name="modifiedJson">The updated JSON document.</param>
-    /// <param name="writeIndented">Whether to indent the generated patch.</param>
-    /// <param name="useExperimentalTextRanges">Allow experimental text ranges.</param>
-    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final patch.</param>
-    /// <param name="useExperimentalSharedArrays">Allow versioned shared-key array replacements when the complete patch is smaller.</param>
-    /// <returns>A JSON patch array.</returns>
-    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useExperimentalSharedArrays)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
 
         using JsonDocument originalDocument = ParseJsonDocument(originalJson, nameof(originalJson));
         using JsonDocument modifiedDocument = ParseJsonDocument(modifiedJson, nameof(modifiedJson));
-
-        List<JsonObject> collectedOperations = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
-            originalJson, modifiedJson.Length, writeIndented, false);
-        if (useExperimentalTextRanges)
+        if (HasDuplicateProperties(originalDocument.RootElement) || HasDuplicateProperties(modifiedDocument.RootElement))
         {
-            List<JsonObject> candidate = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
-                originalJson, modifiedJson.Length, writeIndented, true);
-            if (CalculatePatchSize(candidate, writeIndented) < CalculatePatchSize(collectedOperations, writeIndented) &&
-                TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
-                TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
-                string.Equals(expected, actual, StringComparison.Ordinal))
-                collectedOperations = candidate;
+            List<JsonObject> legacy = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+                originalJson, modifiedJson.Length, writeIndented, false, out _);
+            if (CalculatePatchSize(legacy, writeIndented) == int.MaxValue)
+                throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
+            var legacyArray = new JsonArray();
+            foreach (JsonObject operation in legacy)
+                legacyArray.Add(operation.DeepClone());
+            return PatchCompression.EncodeIfSmaller(
+                legacyArray.ToJsonString(writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions), writeIndented);
         }
-        if (useExperimentalSharedArrays)
+        string target = JsonNode.Parse(modifiedJson)?.ToJsonString() ?? "null";
+        string? best = null;
+        int bestSize = int.MaxValue;
+
+        bool hasTextRangeOpportunity = true;
+        foreach (bool ranges in new[] { false, true })
         {
-            int baselineSize = CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding);
-            string target = JsonNode.Parse(modifiedJson)?.ToJsonString() ?? "null";
-            if (!TryReplayGeneratedPlan(originalJson, collectedOperations, out string? baselineResult) ||
-                !string.Equals(baselineResult, target, StringComparison.Ordinal))
-            {
-                var repairs = new List<JsonObject>();
-                int work = 0;
-                bool repaired = false;
-                if (baselineResult is not null)
-                {
-                    using JsonDocument baselineDocument = JsonDocument.Parse(baselineResult);
-                    if (TryCollectOrderRepairs(baselineDocument.RootElement, modifiedDocument.RootElement, "", repairs, ref work))
-                    {
-                        var plan = collectedOperations.Select(op => (JsonObject)op.DeepClone()).Concat(repairs).ToList();
-                        if (CalculatePatchSize(plan, writeIndented) != int.MaxValue &&
-                            TryReplayGeneratedPlan(originalJson, plan, out string? result) && result == target)
-                        {
-                            collectedOperations = plan;
-                            repaired = true;
-                        }
-                    }
-                }
-                if (!repaired)
-                {
-                    var replacement = new List<JsonObject>
-                    {
-                        new() { [OpPropertyName] = ReplaceOperationCode, [PathPropertyName] = string.Empty,
-                            [ValuePropertyName] = ElementToNode(modifiedDocument.RootElement) }
-                    };
-                    if (CalculatePatchSize(replacement, writeIndented) == int.MaxValue ||
-                        !TryReplayGeneratedPlan(originalJson, replacement, out string? replacementResult) ||
-                        !string.Equals(replacementResult, target, StringComparison.Ordinal))
-                        throw new InvalidOperationException("Cannot generate an order-preserving patch for these documents.");
-                    collectedOperations = replacement;
-                }
-            }
+            if (ranges && !hasTextRangeOpportunity)
+                break;
+            List<JsonObject> generated = GenerateBestOperations(originalDocument.RootElement, modifiedDocument.RootElement,
+                originalJson, modifiedJson.Length, writeIndented, ranges, out bool sawTextRangeOpportunity);
+            if (!ranges)
+                hasTextRangeOpportunity = sawTextRangeOpportunity;
+            List<JsonObject>? plan = EnsureTargetOrder(originalJson, modifiedDocument.RootElement, target, generated, writeIndented);
+            if (plan is null)
+                continue;
+            Consider(plan);
+
             var budget = new SharedArrayBudget();
-            var candidate = new List<JsonObject>(collectedOperations.Count);
+            var shared = new List<JsonObject>(plan.Count);
             bool changed = false;
-            foreach (JsonObject operation in collectedOperations)
+            foreach (JsonObject operation in plan)
             {
                 JsonObject? encoded = operation[OpPropertyName]!.GetValue<string>() == ReplaceOperationCode
                     ? SharedObjectArrays.TryEncode(operation, budget) : null;
-                if (encoded is not null && CalculatePatchSize([encoded], writeIndented, useUnicodeEncoding) < CalculatePatchSize([operation], writeIndented, useUnicodeEncoding))
-                {
-                    candidate.Add(encoded);
-                    changed = true;
-                }
-                else
-                    candidate.Add((JsonObject)operation.DeepClone());
+                shared.Add(encoded ?? (JsonObject)operation.DeepClone());
+                changed |= encoded is not null;
             }
-            if (changed && CalculatePatchSize(candidate, writeIndented, useUnicodeEncoding) < Math.Min(baselineSize, CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding)) &&
-                TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
-                TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
-                string.Equals(expected, actual, StringComparison.Ordinal))
-                collectedOperations = candidate;
-        }
-        if (CalculatePatchSize(collectedOperations, writeIndented) == int.MaxValue)
-        {
-            throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
+            if (changed && TryReplayGeneratedPlan(originalJson, shared, out string? result) &&
+                string.Equals(result, target, StringComparison.Ordinal))
+                Consider(shared);
         }
 
-        var operationsArray = new JsonArray();
-        foreach (JsonObject operation in collectedOperations)
-        {
-            operationsArray.Add(operation);
-        }
+        return best ?? throw new InvalidOperationException("Cannot generate an applicable patch for these documents.");
 
-        JsonSerializerOptions? options = useUnicodeEncoding
-            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
-            : (writeIndented ? SerializerOptions : null);
-        return operationsArray.ToJsonString(options);
+        void Consider(List<JsonObject> operations)
+        {
+            if (CalculatePatchSize(operations, writeIndented) == int.MaxValue)
+                return;
+            var array = new JsonArray();
+            foreach (JsonObject operation in operations)
+                array.Add(operation.DeepClone());
+            string patch = array.ToJsonString(writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions);
+            patch = PatchCompression.EncodeIfSmaller(patch, writeIndented);
+            int size = Encoding.UTF8.GetByteCount(patch);
+            if (size < bestSize)
+            {
+                best = patch;
+                bestSize = size;
+            }
+        }
     }
 
-    /// <summary>Generates a patch with optional versioned per-patch Brotli compression.</summary>
+    private static List<JsonObject>? EnsureTargetOrder(string originalJson, JsonElement targetElement,
+        string target, List<JsonObject> operations, bool writeIndented)
+    {
+        if (TryReplayGeneratedPlan(originalJson, operations, out string? baselineResult) &&
+            string.Equals(baselineResult, target, StringComparison.Ordinal))
+            return operations;
+
+        if (baselineResult is not null)
+        {
+            var repairs = new List<JsonObject>();
+            int work = 0;
+            using JsonDocument baselineDocument = JsonDocument.Parse(baselineResult);
+            if (TryCollectOrderRepairs(baselineDocument.RootElement, targetElement, "", repairs, ref work))
+            {
+                var plan = operations.Select(op => (JsonObject)op.DeepClone()).Concat(repairs).ToList();
+                if (CalculatePatchSize(plan, writeIndented) != int.MaxValue &&
+                    TryReplayGeneratedPlan(originalJson, plan, out string? result) && result == target)
+                    return plan;
+            }
+        }
+
+        var replacement = new List<JsonObject>
+        {
+            new() { [OpPropertyName] = ReplaceOperationCode, [PathPropertyName] = string.Empty,
+                [ValuePropertyName] = ElementToNode(targetElement) }
+        };
+        if (CalculatePatchSize(replacement, writeIndented) == int.MaxValue ||
+            !TryReplayGeneratedPlan(originalJson, replacement, out string? replacementResult) ||
+            !string.Equals(replacementResult, target, StringComparison.Ordinal))
+            return null;
+        return replacement;
+    }
+
+    /// <summary>Compatibility overload; optimization flags no longer change generation.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Ignored.</param>
+    /// <returns>A patch array or compressed envelope.</returns>
+    [Obsolete("Optimization flags are ignored. Use GeneratePatch(originalJson, modifiedJson, writeIndented).")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented);
+
+    /// <summary>Compatibility overload; optimization flags no longer change generation.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Ignored.</param>
+    /// <param name="useUnicodeEncoding">Ignored.</param>
+    /// <returns>A patch array or compressed envelope.</returns>
+    [Obsolete("Optimization flags are ignored. Use GeneratePatch(originalJson, modifiedJson, writeIndented).")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented);
+
+    /// <summary>Compatibility overload; optimization flags no longer change generation.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Ignored.</param>
+    /// <param name="useUnicodeEncoding">Ignored.</param>
+    /// <param name="useExperimentalSharedArrays">Ignored.</param>
+    /// <returns>A patch array or compressed envelope.</returns>
+    [Obsolete("Optimization flags are ignored. Use GeneratePatch(originalJson, modifiedJson, writeIndented).")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useExperimentalSharedArrays)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented);
+
+    /// <summary>Compatibility overload; optimization flags no longer change generation.</summary>
     /// <param name="originalJson">The baseline JSON document.</param>
     /// <param name="modifiedJson">The updated JSON document.</param>
     /// <param name="writeIndented">Whether to indent the patch, including its envelope.</param>
-    /// <param name="useExperimentalTextRanges">Allow experimental UTF-16 ranges.</param>
-    /// <param name="useUnicodeEncoding">Allow supported Unicode characters unescaped before comparing envelope size.</param>
-    /// <param name="useExperimentalSharedArrays">Allow experimental shared-key arrays before comparing envelope size.</param>
-    /// <param name="useCompression">Allow a compressed envelope only when its complete UTF-8 representation is smaller.</param>
+    /// <param name="useExperimentalTextRanges">Ignored.</param>
+    /// <param name="useUnicodeEncoding">Ignored.</param>
+    /// <param name="useExperimentalSharedArrays">Ignored.</param>
+    /// <param name="useCompression">Ignored.</param>
     /// <returns>A legacy patch array or a versioned compressed envelope. Older readers cannot read envelopes.</returns>
+    [Obsolete("Optimization flags are ignored. Use GeneratePatch(originalJson, modifiedJson, writeIndented).")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented,
         bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useExperimentalSharedArrays, bool useCompression)
-    {
-        string patch = GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges,
-            useUnicodeEncoding, useExperimentalSharedArrays);
-        return useCompression ? PatchCompression.EncodeIfSmaller(patch, writeIndented) : patch;
-    }
+        => GeneratePatch(originalJson, modifiedJson, writeIndented);
 
     private static bool TryCollectOrderRepairs(JsonElement actual, JsonElement target, string path,
         List<JsonObject> repairs, ref int work)
@@ -411,21 +425,25 @@ public static class JsonMorph
     }
 
     private static List<JsonObject> GenerateBestOperations(JsonElement original, JsonElement modified,
-        string originalJson, int modifiedLength, bool writeIndented, bool enableTextRanges)
+        string originalJson, int modifiedLength, bool writeIndented, bool enableTextRanges,
+        out bool sawTextRangeOpportunity)
     {
         var context = new DiffContext(true, enableTextRanges);
         List<JsonObject> collectedOperations = GenerateOperations(original, modified,
             originalJson, modifiedLength, writeIndented, context);
         if (context.UsedInterior)
         {
+            var baselineContext = new DiffContext(false, enableTextRanges, context.RangeGenerationBudget);
             List<JsonObject> baseline = GenerateOperations(original, modified,
-                originalJson, modifiedLength, writeIndented, new DiffContext(false, enableTextRanges, context.RangeGenerationBudget));
+                originalJson, modifiedLength, writeIndented, baselineContext);
+            context.SawTextRangeOpportunity |= baselineContext.SawTextRangeOpportunity;
             if (CalculatePatchSize(collectedOperations, writeIndented) >= CalculatePatchSize(baseline, writeIndented) ||
                 !TryReplayGeneratedPlan(originalJson, baseline, out string? expected) ||
                 !TryReplayGeneratedPlan(originalJson, collectedOperations, out string? actual) ||
                 !string.Equals(expected, actual, StringComparison.Ordinal))
                 collectedOperations = baseline;
         }
+        sawTextRangeOpportunity = context.SawTextRangeOpportunity;
         return collectedOperations;
     }
 
@@ -435,6 +453,7 @@ public static class JsonMorph
         public bool EnableTextRanges { get; } = enableTextRanges;
         public TextRangeBudget RangeGenerationBudget { get; } = rangeGenerationBudget ?? new TextRangeBudget();
         public bool UsedInterior { get; set; }
+        public bool SawTextRangeOpportunity { get; set; }
     }
 
     private static List<JsonObject> GenerateOperations(JsonElement original, JsonElement modified,
@@ -906,6 +925,7 @@ public static class JsonMorph
         {
             string before = original.Value.GetString() ?? string.Empty;
             string after = modified.Value.GetString() ?? string.Empty;
+            context.SawTextRangeOpportunity |= before.Length is >= 8 and <= 65536 && after.Length is >= 8 and <= 65536;
             if (!context.EnableTextRanges)
             {
                 AppendTextDiffOperations(path, before, after, operations, writeIndented);
@@ -2303,7 +2323,7 @@ public static class JsonMorph
         return node ?? JsonValue.Create((object?)null)!;
     }
 
-    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented, bool useUnicodeEncoding = false)
+    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented)
     {
         var array = new JsonArray();
         foreach (JsonObject operation in operations)
@@ -2319,9 +2339,7 @@ public static class JsonMorph
             array.Add(operation.DeepClone());
         }
 
-        JsonSerializerOptions? options = useUnicodeEncoding
-            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
-            : (writeIndented ? SerializerOptions : null);
+        JsonSerializerOptions options = writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions;
         return Encoding.UTF8.GetByteCount(array.ToJsonString(options));
     }
 

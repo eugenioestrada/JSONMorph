@@ -11,28 +11,23 @@ namespace UnitTests;
 public sealed class CompressionTests
 {
     [TestMethod]
-    public void OptInIsSmallerAndReplaysExactlyWithoutChangingDefaults()
+    public void DefaultCompressionIsSmallerAndReplaysExactly()
     {
         string after = JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["a/b~"] = new[] { new { text = string.Concat(Enumerable.Repeat("abc😀<>", 1000)) } }
         });
         foreach (bool indented in new[] { false, true })
-        foreach (bool ranges in new[] { false, true })
-        foreach (bool unicode in new[] { false, true })
-        foreach (bool arrays in new[] { false, true })
         {
-            string baseline = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays);
-            string compressed = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays, true);
-            Assert.AreEqual(baseline, JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays, false));
+            string compressed = JsonMorph.GeneratePatch("{}", after, indented);
             Assert.StartsWith("{", compressed);
-            Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(compressed));
-            Assert.AreEqual(baseline, DecodeForTest(compressed));
-            Assert.AreEqual(JsonMorph.ApplyPatch("{}", baseline, indented), JsonMorph.ApplyPatch("{}", compressed, indented));
-            Assert.AreEqual(JsonMorph.ApplyPatch("{}", baseline, expectedBaseJson: "{}"),
+            string uncompressed = DecodeForTest(compressed);
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(uncompressed), Encoding.UTF8.GetByteCount(compressed));
+            Assert.AreEqual(JsonMorph.ApplyPatch("{}", uncompressed, indented), JsonMorph.ApplyPatch("{}", compressed, indented));
+            Assert.AreEqual(JsonMorph.ApplyPatch("{}", uncompressed, expectedBaseJson: "{}"),
                 JsonMorph.ApplyPatch("{}", compressed, expectedBaseJson: "{}"));
         }
-        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after), JsonMorph.GeneratePatch("{}", after, true, false, false, false, false));
+        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after), JsonMorph.GeneratePatch("{}", after, true));
     }
 
     [TestMethod]
@@ -53,21 +48,13 @@ public sealed class CompressionTests
         string before = JsonSerializer.Serialize(new { text = a + b + c, items = Array.Empty<object>() });
         string after = JsonSerializer.Serialize(new { text = c + a + b + a, items });
         foreach (bool indented in new[] { false, true })
-        foreach (bool ranges in new[] { false, true })
-        foreach (bool unicode in new[] { false, true })
-        foreach (bool arrays in new[] { false, true })
         {
-            string baseline = JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays);
-            string compressed = JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays, true);
-            Assert.AreEqual(baseline, JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays, false));
+            string compressed = JsonMorph.GeneratePatch(before, after, indented);
             Assert.StartsWith("{", compressed);
-            Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(compressed));
-            Assert.AreEqual(baseline, DecodeForTest(compressed));
-            Assert.AreEqual(JsonMorph.ApplyPatch(before, baseline, false), JsonMorph.ApplyPatch(before, compressed, false));
-            if (ranges)
-                Assert.Contains("\"h5\"", baseline);
-            if (arrays)
-                Assert.Contains("\"ar\"", baseline);
+            string uncompressed = DecodeForTest(compressed);
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(uncompressed), Encoding.UTF8.GetByteCount(compressed));
+            Assert.AreEqual(after, JsonMorph.ApplyPatch(before, compressed, false));
+            Assert.AreEqual(JsonMorph.ApplyPatch(before, uncompressed, false), JsonMorph.ApplyPatch(before, compressed, false));
         }
     }
 
@@ -78,8 +65,11 @@ public sealed class CompressionTests
         new Random(42).NextBytes(random);
         string incompressible = JsonSerializer.Serialize(Convert.ToBase64String(random));
         foreach (string after in new[] { "{}", """{"a":1}""", incompressible, JsonSerializer.Serialize(new string('x', 4 * 1024 * 1024)) })
-            Assert.AreEqual(JsonMorph.GeneratePatch("{}", after, false),
-                JsonMorph.GeneratePatch("{}", after, false, false, false, false, true));
+        {
+            string patch = JsonMorph.GeneratePatch("{}", after, false);
+            Assert.StartsWith("[", patch);
+            Assert.AreEqual(after, JsonMorph.ApplyPatch("{}", patch, false));
+        }
         const string legacy = """[{"op":"a","p":"/list","v":2}]""";
         string envelope = Wrap("""[{"op":"a","p":"/list","v":[1]}]""");
         Assert.AreEqual("""{"list":[1,2]}""", JsonMorph.ApplyPatches("{}", new[] { envelope, legacy }, false));

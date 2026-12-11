@@ -22,7 +22,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' != ''">true</ContinuousIntegrationBuild>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <PackageReleaseNotes>Fixed generated insertions into root and nested arrays using explicit indices. Added opt-in expected-base validation and compact output overloads. Existing API signatures, indented defaults, and legacy patch application semantics are preserved; generated array append paths now include indices.</PackageReleaseNotes>
+    <PackageReleaseNotes>Generation automatically selects bounded text ranges, shared arrays, Unicode and compression. Historical patches retain their application semantics. Optimization-flag overloads remain callable but are obsolete and ignored; newly generated patches require updated readers.</PackageReleaseNotes>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
   </PropertyGroup>

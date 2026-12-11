@@ -18,7 +18,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual(1, operations.Count, patch);
             Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/left/old", operations[0]!["f"]!.GetValue<string>());
@@ -51,7 +51,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
-            JsonObject[] copies = JsonNode.Parse(patch)!.AsArray().Select(node => node!.AsObject())
+            JsonObject[] copies = PatchTestHelpers.ParseOperations(patch).AsArray().Select(node => node!.AsObject())
                 .Where(op => op["op"]!.GetValue<string>() == "cp").ToArray();
             Assert.HasCount(2, copies);
             Assert.IsTrue(copies.All(op => op["f"]!.GetValue<string>() == "/box~1~0/source"));
@@ -76,10 +76,10 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string stablePatch = JsonMorph.GeneratePatch(original, stable, indented);
-            Assert.IsTrue(JsonNode.Parse(stablePatch)!.AsArray().Any(op =>
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(stablePatch).AsArray().Any(op =>
                 op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/items/0"));
             string shiftedPatch = JsonMorph.GeneratePatch(original, shifted, indented);
-            Assert.IsFalse(JsonNode.Parse(shiftedPatch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(shiftedPatch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(shifted), JsonNode.Parse(JsonMorph.ApplyPatch(original, shiftedPatch))));
         }
     }
@@ -93,7 +93,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, changed, indented);
-            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(changed), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -113,7 +113,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(JsonNode.DeepEquals(modified, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -139,7 +139,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/box/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -153,7 +153,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.IsTrue(operations.Any(op => op!["op"]!.GetValue<string>() == "mv" && op["f"]!.GetValue<string>() == "/box"));
             Assert.IsFalse(operations.Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
@@ -178,7 +178,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>(), patch);
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
                 JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
@@ -199,7 +199,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
             Assert.IsTrue(operations.Skip(1).All(op => op!["op"]!.GetValue<string>() == "cp" &&
@@ -219,7 +219,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonObject move = JsonNode.Parse(patch)![0]!.AsObject();
+            JsonObject move = PatchTestHelpers.ParseOperations(patch)[0]!.AsObject();
             Assert.AreEqual("mv", move["op"]!.GetValue<string>());
             Assert.AreEqual("/left/old~1~0", move["f"]!.GetValue<string>());
             Assert.AreEqual("/right/new~1~0", move["p"]!.GetValue<string>());
@@ -235,7 +235,7 @@ public sealed class PatchSizeTests
         string original = JsonSerializer.Serialize(new { box = new { source = text, padding = new string('y', 66000) }, keep = true });
         string modified = JsonSerializer.Serialize(new { box = new { source = text, padding = new string('y', 66000) }, keep = true, copy = text });
         string patch = JsonMorph.GeneratePatch(original, modified, false);
-        Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+        Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
         Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
     }
 
@@ -249,7 +249,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -289,7 +289,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/new~1~0source", operations[0]!["p"]!.GetValue<string>());
             JsonNode?[] copies = operations.Where(op => op!["op"]!.GetValue<string>() == "cp").ToArray();
@@ -314,7 +314,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray()
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray()
                 .Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified),
                 JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
@@ -338,7 +338,7 @@ public sealed class PatchSizeTests
         foreach ((string before, string after) in new[] { (original, laterSource), ("{}", manyProperties) })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
         }
     }
@@ -361,7 +361,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified.ToJsonString(), indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             JsonObject[] copies = operations.Select(node => node!.AsObject())
                 .Where(op => op["op"]!.GetValue<string>() == "cp").ToArray();
             Assert.HasCount(2, copies);
@@ -379,7 +379,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/source"));
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp" && op["f"]!.GetValue<string>() == "/source"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }
     }
@@ -396,10 +396,14 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
-            Assert.HasCount(2, operations);
-            Assert.IsTrue(operations.All(op => op!["op"]!.GetValue<string>() == "td"));
-            Assert.IsGreaterThan(operations[1]!["v"]!["s"]!.GetValue<int>(), operations[0]!["v"]!["s"]!.GetValue<int>());
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
+            if (operations.Count == 2)
+            {
+                Assert.IsTrue(operations.All(op => op!["op"]!.GetValue<string>() == "td"));
+                Assert.IsGreaterThan(operations[1]!["v"]!["s"]!.GetValue<int>(), operations[0]!["v"]!["s"]!.GetValue<int>());
+            }
+            else
+                Assert.AreEqual("h5", operations.Single()!["op"]!.GetValue<string>());
             Assert.AreEqual(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))!.GetValue<string>());
 
             var replacement = new JsonArray(new JsonObject { ["op"] = "rp", ["p"] = "", ["v"] = after });
@@ -427,12 +431,16 @@ public sealed class PatchSizeTests
             string original = JsonSerializer.Serialize(from);
             string modified = JsonSerializer.Serialize(to);
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
-            Assert.HasCount(4, operations);
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             string current = original;
             int previousStart = int.MaxValue;
             foreach (JsonNode? operation in operations)
             {
+                if (operation!["op"]!.GetValue<string>() == "h5")
+                {
+                    current = JsonMorph.ApplyPatch(current, new JsonArray(operation.DeepClone()).ToJsonString(), false);
+                    continue;
+                }
                 Assert.AreEqual("td", operation!["op"]!.GetValue<string>());
                 string text = JsonNode.Parse(current)!.GetValue<string>();
                 int start = operation["v"]!["s"]!.GetValue<int>();
@@ -462,7 +470,7 @@ public sealed class PatchSizeTests
         const string original = """{"source":null,"other":0}""";
         const string modified = """{"source":null,"other":1}""";
         string patch = JsonMorph.GeneratePatch(original, modified, false);
-        Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
+        Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(op => op!["op"]!.GetValue<string>() == "cp"));
         Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
     }
 
@@ -490,7 +498,7 @@ public sealed class PatchSizeTests
             {
                 string patch = JsonMorph.GeneratePatch(from, to, indented);
                 Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(to), JsonNode.Parse(JsonMorph.ApplyPatch(from, patch))));
-                foreach (JsonNode? operation in JsonNode.Parse(patch)!.AsArray().Where(o => o!["op"]!.GetValue<string>() == "td"))
+                foreach (JsonNode? operation in PatchTestHelpers.ParseOperations(patch).AsArray().Where(o => o!["op"]!.GetValue<string>() == "td"))
                 {
                     string current = JsonNode.Parse(from)!["a/b~c"]!.GetValue<string>();
                     int start = operation!["v"]!["s"]!.GetValue<int>();
@@ -516,7 +524,7 @@ public sealed class PatchSizeTests
             string original = JsonSerializer.Serialize(before);
             string modified = JsonSerializer.Serialize(after);
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.HasCount(1, JsonNode.Parse(patch)!.AsArray());
+            Assert.HasCount(1, PatchTestHelpers.ParseOperations(patch).AsArray());
             Assert.AreEqual(after, JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))!.GetValue<string>());
         }
     }
@@ -572,7 +580,7 @@ public sealed class PatchSizeTests
             Console.WriteLine($"insert, indented={indented}: {Encoding.UTF8.GetByteCount(oldPatch)} -> {Encoding.UTF8.GetByteCount(patch)} bytes");
             Assert.IsLessThan(Encoding.UTF8.GetByteCount(oldPatch), Encoding.UTF8.GetByteCount(patch));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, oldPatch))));
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             Assert.AreEqual(2, operations.Count);
             Assert.AreEqual("a", operations[0]!["op"]!.GetValue<string>());
             Assert.AreEqual("/items/1", operations[0]!["p"]!.GetValue<string>());
@@ -637,9 +645,8 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
-            Assert.HasCount(2, operations);
-            Assert.IsTrue(operations.All(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
+            Assert.IsGreaterThanOrEqualTo(2, operations.Count);
             Assert.IsTrue(operations.Any(operation => operation!["f"]!.GetValue<string>() == "/container/old~1~0" &&
                 operation["p"]!.GetValue<string>() == "/container/new~1~0"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
@@ -681,7 +688,7 @@ public sealed class PatchSizeTests
             foreach (bool indented in new[] { false, true })
             {
                 string patch = JsonMorph.GeneratePatch(original, modified, indented);
-                JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+                JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
                 Assert.AreEqual("mv", operations[0]!["op"]!.GetValue<string>());
                 Assert.AreEqual(sourcePath, operations[0]!["f"]!.GetValue<string>());
                 Assert.AreEqual(destinationPath, operations[0]!["p"]!.GetValue<string>());
@@ -719,7 +726,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray()
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray()
                 .Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after),
                 JsonNode.Parse(JsonMorph.ApplyPatch(before, patch, before))));
@@ -733,7 +740,7 @@ public sealed class PatchSizeTests
         const string modified = """{"new":{"stable":true,"value":3}}""";
         string patch = JsonMorph.GeneratePatch(original, modified, writeIndented: false);
 
-        JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+        JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
         Assert.IsFalse(operations.Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
         CollectionAssert.AreEquivalent(new[] { "a", "rm" }, operations
             .Select(operation => operation!["op"]!.GetValue<string>()).ToArray());
@@ -764,7 +771,7 @@ public sealed class PatchSizeTests
             Assert.IsLessThan(Encoding.UTF8.GetByteCount(oldPatch), Encoding.UTF8.GetByteCount(patch));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, oldPatch))));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
-            JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+            JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
             if (operations[0]!["op"]!.GetValue<string>() == "ld")
             {
                 int target = values.Length;
@@ -790,7 +797,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
         }
     }
@@ -810,7 +817,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.IsTrue(JsonNode.Parse(patch)!.AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsTrue(PatchTestHelpers.ParseOperations(patch).AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch, original))));
         }
     }
@@ -858,7 +865,7 @@ public sealed class PatchSizeTests
             foreach ((string before, string after) in new[] { (original, modified), (modified, original) })
             {
                 string patch = JsonMorph.GeneratePatch(before, after, indented);
-                JsonArray operations = JsonNode.Parse(patch)!.AsArray();
+                JsonArray operations = PatchTestHelpers.ParseOperations(patch).AsArray();
                 Assert.IsTrue(operations.Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
                 Assert.IsTrue(operations.Any(operation => operation!["op"]!.GetValue<string>() == "rp"));
                 Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch))));
@@ -886,7 +893,7 @@ public sealed class PatchSizeTests
         foreach (bool indented in new[] { false, true })
         {
             string patch = JsonMorph.GeneratePatch(duplicateBefore, duplicateAfter, indented);
-            Assert.IsFalse(JsonNode.Parse(patch)!.AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
+            Assert.IsFalse(PatchTestHelpers.ParseOperations(patch).AsArray().Any(operation => operation!["op"]!.GetValue<string>() == "mv"));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(duplicateAfter), JsonNode.Parse(JsonMorph.ApplyPatch(duplicateBefore, patch))));
         }
     }
@@ -948,7 +955,7 @@ public sealed class PatchSizeTests
         foreach ((string before, string after) in new[] { (original, modified), (modified, original) })
         {
             string patch = JsonMorph.GeneratePatch(before, after, indented);
-            Assert.HasCount(2, JsonNode.Parse(patch)!.AsArray());
+            Assert.HasCount(2, PatchTestHelpers.ParseOperations(patch).AsArray());
             Assert.IsLessThan(Encoding.UTF8.GetByteCount(after), Encoding.UTF8.GetByteCount(patch));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(after), JsonNode.Parse(JsonMorph.ApplyPatch(before, patch, before))));
         }
@@ -1028,7 +1035,7 @@ public sealed class PatchSizeTests
         foreach ((string original, string modified) in new[] { (before, after), (after, before) })
         {
             string patch = JsonMorph.GeneratePatch(original, modified, indented);
-            Assert.HasCount(2, JsonNode.Parse(patch)!.AsArray());
+            Assert.HasCount(2, PatchTestHelpers.ParseOperations(patch).AsArray());
             Assert.IsLessThan(250, Encoding.UTF8.GetByteCount(patch));
             Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(modified), JsonNode.Parse(JsonMorph.ApplyPatch(original, patch))));
         }

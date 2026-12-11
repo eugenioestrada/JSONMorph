@@ -64,15 +64,15 @@ The generated patch uses these operation codes:
 | --------- | ---- | ----------- |
 | Replace   | `rp` | Replace the value at a path. |
 | Text Diff | `td` | Apply an in-place diff to a string by specifying a start index, delete length, and inserted text. |
-| Text Ranges | `h5` | Experimental opt-in, versioned UTF-16 ranges and literals. |
-| Shared Array | `ar` | Experimental opt-in, versioned replacement of an array of objects with shared ordered keys. |
+| Text Ranges | `h5` | Versioned UTF-16 ranges and literals. |
+| Shared Array | `ar` | Versioned replacement of an array of objects with shared ordered keys. |
 | Add       | `a`  | Add a value at a path. Can append to arrays or set object properties. |
 | Remove    | `rm` | Remove the value at a path. |
 | Move      | `mv` | Relocate a value from the `from` path to `path` without cloning. |
 | Copy      | `cp` | Clone the value at `from` and insert it at `path`. |
 | List Diff | `ld` | Apply one or more in-array move operations described by a compact payload. |
 
-`GeneratePatch` compares several candidate strategies by their serialized UTF-8 size, using the requested formatting. It does not search every possible patch or guarantee a smaller result for every input.
+`GeneratePatch` compares bounded candidate strategies by their final serialized UTF-8 size, including a compressed envelope when beneficial and using the requested formatting. It does not search every possible patch or guarantee a smaller result for every input.
 
 ## Interpreting Paths
 
@@ -80,7 +80,7 @@ Paths follow the [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) syntax. 
 
 ## Working With Patches
 
-- `GeneratePatch` returns an indented JSON array representing the operations needed to transform the original document into the modified document.
+- `GeneratePatch` returns an indented JSON operation array or compressed envelope representing the transformation.
 - `ApplyPatch` consumes a patch array or supported compressed envelope and returns a formatted JSON string containing the patched document.
 - `ApplyPatches` consumes an ordered collection of patches (arrays or supported envelopes) and replays each one against the evolving document, making it easy to apply change logs without manual loops.
 - Text diff operations (`td`) only target string values. The payload uses compact keys (`s`, `dl`, `it`) and follows this structure:
@@ -105,14 +105,7 @@ string compactResult = JsonMorph.ApplyPatch(original, compactPatch, writeIndente
 string compactReplay = JsonMorph.ApplyPatches(original, new[] { patchA, patchB }, writeIndented: false);
 ```
 
-For UTF-8 consumers, opt in to emitting supported Unicode characters directly:
-
-```csharp
-string unicodePatch = JsonMorph.GeneratePatch(original, updated, writeIndented: false,
-    useExperimentalTextRanges: false, useUnicodeEncoding: true);
-```
-
-The default encoder and existing overloads are unchanged. This option uses `JavaScriptEncoder.Create(UnicodeRanges.All)`, not `UnsafeRelaxedJsonEscaping`: HTML-sensitive characters remain escaped, and .NET may still escape other characters. It changes JSON text, not operations or values; existing readers that accept UTF-8 JSON can read these patches, provided they support the chosen operations (in particular, H5 requires an updated reader). Default and H5 candidate selection uses default-encoder sizes; Unicode output is not guaranteed to be the smallest patch, and H5 may not be smaller after encoding. Shared-array selection uses the requested output encoder. Consumers requiring ASCII-only JSON must not opt in. JSON encoding alone is not safe for embedding in HTML, an HTML attribute, or JavaScript; use the appropriate context-specific encoding or serve it as `application/json`, never insert untrusted patch text directly into a page or script.
+Generated JSON may contain Unicode characters directly. The encoder is `JavaScriptEncoder.Create(UnicodeRanges.All)`, not `UnsafeRelaxedJsonEscaping`; HTML-sensitive characters remain escaped and .NET may escape others. JSON encoding alone is **not safe for direct insertion into HTML, attributes, or JavaScript**. Serve it as `application/json` or apply appropriate context-specific encoding. Consumers requiring ASCII-only JSON must re-encode it safely.
 
 ### Applying to a Potentially Changed Base
 
@@ -126,24 +119,13 @@ If the current document differs from the original base, this overload throws `In
 
 The existing two-argument overload deliberately retains historical behavior. In particular, an `a` targeting an existing array property appends its entire `v`, even when `v` is another array. An old operation cannot distinguish adding an array-valued property from appending a nested array. Do not apply persisted patches to arbitrary current documents without validating their base. Newly generated array insertions use explicit indices, including for root and nested arrays; older readers already support these paths. See [Patch Format](docs/patch-format.md#add) for details.
 
-The default size optimizations do not introduce new operation codes or change how old patches are read. Generated patches may use different existing operations, including array replacement, so older consumers must support the operations and indexed paths they receive.
+Generation considers text ranges, shared arrays and Brotli envelopes automatically. It checks generated candidates by replay and repairs target property order where necessary. Old stored patches retain their original application semantics; old readers may reject newly generated `h5`, `ar`, or envelopes. Upgrade all readers before deploying this generator. Older optimization-flag overloads remain source- and binary-callable but are obsolete, hidden from IntelliSense and ignore every optimization flag; remove those arguments when migrating. Calls treating obsolete warnings as errors need source changes, and generated bytes and formats can change even when no flag was supplied.
 
-Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 using the default encoder than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
+### Per-Patch Compression
 
-Shared-key array generation is separately opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: false, useUnicodeEncoding: false, useExperimentalSharedArrays: true)`. It may emit `ar` only when the complete patch is smaller than the corresponding patch without shared arrays. The opt-in also preserves target property order when the historical generator would change it, which can increase the patch size. Older readers cannot read `ar`; update all consumers before enabling it. See [Shared arrays](docs/patch-format.md#experimental-shared-arrays) for format and limits.
+The generator selects a Brotli/base64 envelope only when its complete UTF-8 representation is smaller than its uncompressed candidate. It compares complete final candidates, including plans without shared arrays, rather than assuming each individual optimization reduces compressed size. The bounded heuristic does not exhaust all combinations.
 
-### Optional Per-Patch Compression
-
-```csharp
-string patch = JsonMorph.GeneratePatch(original, updated, writeIndented: false,
-    useExperimentalTextRanges: false, useUnicodeEncoding: false,
-    useExperimentalSharedArrays: false, useCompression: true);
-string result = JsonMorph.ApplyPatch(original, patch);
-```
-
-This overload returns either the unchanged patch array or a versioned Brotli/base64 envelope, selected only when the **complete serialized patch** (including metadata and requested indentation) is strictly smaller in UTF-8. Existing overloads and defaults do not enable compression. Updated readers accept both; older readers reject envelopes. Enable this only after upgrading every reader.
-
-Compression suits independently stored/transmitted patches and adds generation CPU and decoding allocations. It can **increase** size when a whole batch/file or transport is already compressed; measure the final storage/transport representation rather than summing patch savings. SHA-256 detects corruption, not malicious tampering or base conflicts. See [Compressed envelopes](docs/patch-format.md#optional-compressed-envelope) for hard limits and security responsibilities.
+Compression suits independently stored/transmitted patches and adds generation CPU and decoding allocations. It can **increase** size when a whole batch/file or transport is already compressed; measure the final storage/transport representation rather than summing patch savings. Sequence decoding budgets can reject a sufficiently large collection of generated compressed patches; apply them in bounded batches if necessary. SHA-256 detects corruption, not malicious tampering or base conflicts. See [Compressed envelopes](docs/patch-format.md#compressed-envelope) for hard limits and security responsibilities.
 
 ## How JSONMorph Differs from RFC 6902
 

@@ -20,7 +20,7 @@
             Applies a JSON patch document to a JSON payload and returns the transformed JSON.
             </summary>
             <param name="jsonDocument">The JSON document that will receive the patch.</param>
-            <param name="jsonPatch">The JSON patch to apply. The document must be an array of operations encoded with <c>op</c>, <c>p</c>, and optional <c>v</c> members. Text diff (<c>td</c>) operations expect an object payload with <c>s</c>, <c>dl</c>, and <c>it</c>.</param>
+            <param name="jsonPatch">An operation array or supported compressed envelope. Text diff (<c>td</c>) operations expect an object payload with <c>s</c>, <c>dl</c>, and <c>it</c>.</param>
             <returns>The patched JSON document serialized with indented formatting.</returns>
             <exception cref="T:System.ArgumentNullException">Thrown when <paramref name="jsonDocument"/> or <paramref name="jsonPatch"/> is <see langword="null"/>.</exception>
             <exception cref="T:System.ArgumentException">Thrown when the JSON payload or patch cannot be parsed.</exception>
@@ -88,9 +88,10 @@
             </summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document to compare against the baseline.</param>
-            <returns>A JSON patch array containing operations that transform the original document.</returns>
+            <returns>A patch array or compressed envelope that transforms the original document.</returns>
             <exception cref="T:System.ArgumentNullException">Thrown when <paramref name="originalJson"/> or <paramref name="modifiedJson"/> is <see langword="null"/>.</exception>
             <exception cref="T:System.ArgumentException">Thrown when either JSON document cannot be parsed.</exception>
+            <remarks>Generated JSON is not safe for direct insertion into HTML or JavaScript; use context-specific encoding.</remarks>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean)">
             <summary>
@@ -99,45 +100,44 @@
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the generated patch.</param>
-            <returns>A JSON patch array.</returns>
+            <returns>A patch array or compressed envelope.</returns>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean)">
-            <summary>Generates a patch, optionally allowing experimental versioned UTF-16 text ranges.</summary>
+            <summary>Compatibility overload; optimization flags no longer change generation.</summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the generated patch.</param>
-            <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
-            <returns>A JSON patch array.</returns>
+            <param name="useExperimentalTextRanges">Ignored.</param>
+            <returns>A patch array or compressed envelope.</returns>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean)">
-            <summary>Generates a patch with optional Unicode output encoding.</summary>
+            <summary>Compatibility overload; optimization flags no longer change generation.</summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the generated patch.</param>
-            <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
-            <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
-            <returns>A JSON patch array.</returns>
-            <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
+            <param name="useExperimentalTextRanges">Ignored.</param>
+            <param name="useUnicodeEncoding">Ignored.</param>
+            <returns>A patch array or compressed envelope.</returns>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
-            <summary>Generates a patch, optionally allowing experimental shared-key array replacements.</summary>
+            <summary>Compatibility overload; optimization flags no longer change generation.</summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the generated patch.</param>
-            <param name="useExperimentalTextRanges">Allow experimental text ranges.</param>
-            <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final patch.</param>
-            <param name="useExperimentalSharedArrays">Allow versioned shared-key array replacements when the complete patch is smaller.</param>
-            <returns>A JSON patch array.</returns>
+            <param name="useExperimentalTextRanges">Ignored.</param>
+            <param name="useUnicodeEncoding">Ignored.</param>
+            <param name="useExperimentalSharedArrays">Ignored.</param>
+            <returns>A patch array or compressed envelope.</returns>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
-            <summary>Generates a patch with optional versioned per-patch Brotli compression.</summary>
+            <summary>Compatibility overload; optimization flags no longer change generation.</summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the patch, including its envelope.</param>
-            <param name="useExperimentalTextRanges">Allow experimental UTF-16 ranges.</param>
-            <param name="useUnicodeEncoding">Allow supported Unicode characters unescaped before comparing envelope size.</param>
-            <param name="useExperimentalSharedArrays">Allow experimental shared-key arrays before comparing envelope size.</param>
-            <param name="useCompression">Allow a compressed envelope only when its complete UTF-8 representation is smaller.</param>
+            <param name="useExperimentalTextRanges">Ignored.</param>
+            <param name="useUnicodeEncoding">Ignored.</param>
+            <param name="useExperimentalSharedArrays">Ignored.</param>
+            <param name="useCompression">Ignored.</param>
             <returns>A legacy patch array or a versioned compressed envelope. Older readers cannot read envelopes.</returns>
         </member>
     </members>

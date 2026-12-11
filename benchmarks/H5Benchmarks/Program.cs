@@ -18,20 +18,19 @@ var cases = new (string Name, string Before, string After)[]
     ("unrelated", a + b, Block(4, 3000))
 };
 
-Console.WriteLine("case,format,mode,bytes,generate_p50_ms,generate_p95_ms,generate_p50_alloc,apply_p50_ms,apply_p95_ms,apply_p50_alloc");
+Console.WriteLine("case,format,bytes,generate_p50_ms,generate_p95_ms,generate_p50_alloc,apply_p50_ms,apply_p95_ms,apply_p50_alloc");
 foreach (var item in cases)
 foreach (bool indented in new[] { false, true })
-foreach (bool ranges in new[] { false, true })
 {
     string before = JsonSerializer.Serialize(new { text = item.Before });
     string after = JsonSerializer.Serialize(new { text = item.After });
-    string patch = JsonMorph.GeneratePatch(before, after, indented, ranges);
+    string patch = JsonMorph.GeneratePatch(before, after, indented);
     string result = JsonMorph.ApplyPatch(before, patch, false);
     if (result != after)
         throw new InvalidOperationException($"Round-trip failed: {item.Name}");
-    var generation = Measure(() => JsonMorph.GeneratePatch(before, after, indented, ranges));
+    var generation = Measure(() => JsonMorph.GeneratePatch(before, after, indented));
     var application = Measure(() => JsonMorph.ApplyPatch(before, patch, false));
-    Console.WriteLine($"{item.Name},{(indented ? "indented" : "compact")},{(ranges ? "opt-in" : "default")}," +
+    Console.WriteLine($"{item.Name},{(indented ? "indented" : "compact")}," +
         $"{Encoding.UTF8.GetByteCount(patch)},{generation.P50:F3},{generation.P95:F3},{generation.Allocated}," +
         $"{application.P50:F3},{application.P95:F3},{application.Allocated}");
 }
