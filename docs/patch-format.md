@@ -36,7 +36,7 @@ The empty path (`""`) or root (`"/"`) refers to the root document. This legacy r
 
 ### Experimental shared arrays
 
-Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: false, useExperimentalSharedArrays: true)`. The two experimental options may also be enabled together. Existing overloads and default generation remain unchanged.
+Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: false, useUnicodeEncoding: false, useExperimentalSharedArrays: true)`. Both experimental options and Unicode output may also be enabled together. Existing overloads and default generation remain unchanged.
 
 ```json
 {"op":"ar","p":"/items","v":{"version":1,"keys":["name","score"],"values":["A",1,"B",null]}}
@@ -44,7 +44,7 @@ Enable with `GeneratePatch(before, after, writeIndented, useExperimentalTextRang
 
 `ar` has the same target and replacement semantics as `rp`. Version 1 accepts exactly `version`, `keys`, and `values`: `keys` is a nonempty array of unique strings in property order; `values` contains consecutive rows of `keys.Length` JSON values. Values can include nulls, arrays, and objects. The count must be a positive multiple of the number of keys. The example replaces the target with `[{"name":"A","score":1},{"name":"B","score":null}]`.
 
-The generator only considers replacement operations whose array elements have exactly the same keys in the same order. It selects `ar` only when the complete serialized UTF-8 patch, including metadata, is strictly smaller than both the corresponding patch without `ar` and the corrected plan, and replay is identical. Selection uses the requested formatting. It does not search every possible encoding.
+The generator only considers replacement operations whose array elements have exactly the same keys in the same order. It selects `ar` only when the complete serialized UTF-8 patch, including metadata, is strictly smaller than both the corresponding patch without `ar` and the corrected plan, and replay is identical. Selection uses the requested formatting and output encoder. It does not search every possible encoding.
 
 The opt-in also checks that the generated result retains the target's property order. When the historical plan does not, it appends targeted replacements or falls back to a root replacement; this may make the complete patch larger than the historical plan. If an applicable order-preserving plan cannot be represented within the existing patch-depth limit, generation throws `InvalidOperationException`. Existing overloads retain their historical behavior.
 
@@ -54,7 +54,7 @@ Updated readers accept historical patches unchanged; older readers reject `ar`. 
 
 ### Experimental text ranges
 
-Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists.
+Enable generation with `GeneratePatch(before, after, writeIndented, useExperimentalTextRanges: true)`. Existing overloads remain unchanged. The generator compares complete serialized UTF-8 patches in the requested formatting using the default encoder, includes the version and operation metadata, and emits the candidate only when strictly smaller and replay produces the same output as the default. It may fall back even when a smaller range encoding exists. If Unicode output encoding is also enabled, the chosen H5 patch is not necessarily smaller after that final encoding.
 
 ```json
 {"op":"h5","p":"/text","v":{"version":1,"parts":[{"r":[3,2]},{"t":"!"},{"r":[0,3]}]}}

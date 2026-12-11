@@ -110,11 +110,22 @@
             <returns>A JSON patch array.</returns>
         </member>
         <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean)">
+            <summary>Generates a patch with optional Unicode output encoding.</summary>
+            <param name="originalJson">The baseline JSON document.</param>
+            <param name="modifiedJson">The updated JSON document.</param>
+            <param name="writeIndented">Whether to indent the generated patch.</param>
+            <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
+            <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
+            <returns>A JSON patch array.</returns>
+            <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
+        </member>
+        <member name="M:JSONMorph.JsonMorph.GeneratePatch(System.String,System.String,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
             <summary>Generates a patch, optionally allowing experimental shared-key array replacements.</summary>
             <param name="originalJson">The baseline JSON document.</param>
             <param name="modifiedJson">The updated JSON document.</param>
             <param name="writeIndented">Whether to indent the generated patch.</param>
             <param name="useExperimentalTextRanges">Allow experimental text ranges.</param>
+            <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final patch.</param>
             <param name="useExperimentalSharedArrays">Allow versioned shared-key array replacements when the complete patch is smaller.</param>
             <returns>A JSON patch array.</returns>
         </member>

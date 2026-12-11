@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Unicode;
 
 namespace JSONMorph;
 
@@ -55,6 +57,17 @@ public static class JsonMorph
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
+        WriteIndented = true
+    };
+
+    private static readonly JsonSerializerOptions UnicodeSerializerOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
+    private static readonly JsonSerializerOptions UnicodeIndentedSerializerOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
         WriteIndented = true
     };
 
@@ -228,16 +241,28 @@ public static class JsonMorph
     /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
     /// <returns>A JSON patch array.</returns>
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges)
-        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useExperimentalSharedArrays: false);
+        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding: false);
+
+    /// <summary>Generates a patch with optional Unicode output encoding.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
+    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
+    /// <returns>A JSON patch array.</returns>
+    /// <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding, useExperimentalSharedArrays: false);
 
     /// <summary>Generates a patch, optionally allowing experimental shared-key array replacements.</summary>
     /// <param name="originalJson">The baseline JSON document.</param>
     /// <param name="modifiedJson">The updated JSON document.</param>
     /// <param name="writeIndented">Whether to indent the generated patch.</param>
     /// <param name="useExperimentalTextRanges">Allow experimental text ranges.</param>
+    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final patch.</param>
     /// <param name="useExperimentalSharedArrays">Allow versioned shared-key array replacements when the complete patch is smaller.</param>
     /// <returns>A JSON patch array.</returns>
-    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useExperimentalSharedArrays)
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding, bool useExperimentalSharedArrays)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
@@ -259,7 +284,7 @@ public static class JsonMorph
         }
         if (useExperimentalSharedArrays)
         {
-            int baselineSize = CalculatePatchSize(collectedOperations, writeIndented);
+            int baselineSize = CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding);
             string target = JsonNode.Parse(modifiedJson)?.ToJsonString() ?? "null";
             if (!TryReplayGeneratedPlan(originalJson, collectedOperations, out string? baselineResult) ||
                 !string.Equals(baselineResult, target, StringComparison.Ordinal))
@@ -302,7 +327,7 @@ public static class JsonMorph
             {
                 JsonObject? encoded = operation[OpPropertyName]!.GetValue<string>() == ReplaceOperationCode
                     ? SharedObjectArrays.TryEncode(operation, budget) : null;
-                if (encoded is not null && CalculatePatchSize([encoded], writeIndented) < CalculatePatchSize([operation], writeIndented))
+                if (encoded is not null && CalculatePatchSize([encoded], writeIndented, useUnicodeEncoding) < CalculatePatchSize([operation], writeIndented, useUnicodeEncoding))
                 {
                     candidate.Add(encoded);
                     changed = true;
@@ -310,7 +335,7 @@ public static class JsonMorph
                 else
                     candidate.Add((JsonObject)operation.DeepClone());
             }
-            if (changed && CalculatePatchSize(candidate, writeIndented) < Math.Min(baselineSize, CalculatePatchSize(collectedOperations, writeIndented)) &&
+            if (changed && CalculatePatchSize(candidate, writeIndented, useUnicodeEncoding) < Math.Min(baselineSize, CalculatePatchSize(collectedOperations, writeIndented, useUnicodeEncoding)) &&
                 TryReplayGeneratedPlan(originalJson, collectedOperations, out string? expected) &&
                 TryReplayGeneratedPlan(originalJson, candidate, out string? actual) &&
                 string.Equals(expected, actual, StringComparison.Ordinal))
@@ -327,7 +352,10 @@ public static class JsonMorph
             operationsArray.Add(operation);
         }
 
-        return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
+        JsonSerializerOptions? options = useUnicodeEncoding
+            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
+            : (writeIndented ? SerializerOptions : null);
+        return operationsArray.ToJsonString(options);
     }
 
     private static bool TryCollectOrderRepairs(JsonElement actual, JsonElement target, string path,
@@ -2257,7 +2285,7 @@ public static class JsonMorph
         return node ?? JsonValue.Create((object?)null)!;
     }
 
-    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented)
+    private static int CalculatePatchSize(IEnumerable<JsonObject> operations, bool writeIndented, bool useUnicodeEncoding = false)
     {
         var array = new JsonArray();
         foreach (JsonObject operation in operations)
@@ -2273,7 +2301,10 @@ public static class JsonMorph
             array.Add(operation.DeepClone());
         }
 
-        return Encoding.UTF8.GetByteCount(array.ToJsonString(writeIndented ? SerializerOptions : null));
+        JsonSerializerOptions? options = useUnicodeEncoding
+            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
+            : (writeIndented ? SerializerOptions : null);
+        return Encoding.UTF8.GetByteCount(array.ToJsonString(options));
     }
 
     private static bool FitsPatchDepth(JsonNode? node, int parentDepth)

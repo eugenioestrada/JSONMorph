@@ -15,7 +15,7 @@ public sealed class SharedObjectArrayTests
         foreach (bool indented in new[] { false, true })
         {
             string baseline = JsonMorph.GeneratePatch("{}", after, indented);
-            string patch = JsonMorph.GeneratePatch("{}", after, indented, false, true);
+            string patch = JsonMorph.GeneratePatch("{}", after, indented, false, false, true);
             Assert.IsTrue(patch.Contains("\"ar\"", StringComparison.Ordinal));
             Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(patch));
             Assert.AreEqual(JsonMorph.ApplyPatch("{}", baseline, false), JsonMorph.ApplyPatch("{}", patch, false));
@@ -27,7 +27,7 @@ public sealed class SharedObjectArrayTests
     public void DistinctPropertyOrderFallsBackAndLegacyOperationsStillApply()
     {
         const string after = """[{"longName":1,"otherName":2},{"otherName":3,"longName":4}]""";
-        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after, false), JsonMorph.GeneratePatch("{}", after, false, false, true));
+        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after, false), JsonMorph.GeneratePatch("{}", after, false, false, false, true));
         const string historical = """[{"op":"a","p":"/items","v":[1,2]}]""";
         Assert.AreEqual("""{"items":[0,[1,2]]}""", JsonMorph.ApplyPatch("""{"items":[0]}""", historical, false));
     }
@@ -67,7 +67,7 @@ public sealed class SharedObjectArrayTests
     {
         const string before = """{"a":1,"b":2}""";
         const string after = """{"b":2,"a":1}""";
-        string patch = JsonMorph.GeneratePatch(before, after, false, false, true);
+        string patch = JsonMorph.GeneratePatch(before, after, false, false, false, true);
         Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
         Assert.IsFalse(patch.Contains("\"ar\"", StringComparison.Ordinal));
     }
@@ -87,7 +87,7 @@ public sealed class SharedObjectArrayTests
         ];
         for (int i = 0; i < before.Length; i++)
         {
-            string patch = JsonMorph.GeneratePatch(before[i], after[i], false, false, true);
+            string patch = JsonMorph.GeneratePatch(before[i], after[i], false, false, false, true);
             Assert.AreEqual(after[i], JsonMorph.ApplyPatch(before[i], patch, false));
         }
     }
@@ -113,9 +113,57 @@ public sealed class SharedObjectArrayTests
         string after = JsonSerializer.Serialize(rows);
         foreach (bool indented in new[] { false, true })
         {
-            string patch = JsonMorph.GeneratePatch("{}", after, indented, true, true);
+            string patch = JsonMorph.GeneratePatch("{}", after, indented, true, false, true);
             Assert.IsTrue(patch.Contains("\"ar\"", StringComparison.Ordinal));
             Assert.AreEqual(after, JsonMorph.ApplyPatch("{}", patch, false));
+        }
+    }
+
+    [TestMethod]
+    public void UnicodeAndSharedArrayOptionsWorkSeparatelyAndTogether()
+    {
+        string after = JsonSerializer.Serialize(Enumerable.Range(0, 30).Select(i =>
+            new Dictionary<string, object?> { ["café-long-property"] = $"漢字-{i}", ["other-long-property"] = "<&>" }));
+        foreach (bool indented in new[] { false, true })
+        foreach (bool textRanges in new[] { false, true })
+        foreach (bool unicode in new[] { false, true })
+        {
+            string baseline = JsonMorph.GeneratePatch("{}", after, indented, textRanges, unicode);
+            Assert.AreEqual(baseline, JsonMorph.GeneratePatch("{}", after, indented, textRanges, unicode, false));
+            string combined = JsonMorph.GeneratePatch("{}", after, indented, textRanges, unicode, true);
+            Assert.IsTrue(combined.Contains("\"ar\"", StringComparison.Ordinal));
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(combined));
+            Assert.AreEqual(after, JsonMorph.ApplyPatch("{}", combined, false));
+            if (unicode)
+            {
+                StringAssert.Contains(combined, "café");
+                StringAssert.Contains(combined, "漢字");
+                Assert.IsFalse(combined.Contains('<') || combined.Contains('>') || combined.Contains('&'));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void TextRangesAndSharedArraysCanBeSelectedTogether()
+    {
+        static string Block(int seed)
+        {
+            var random = new Random(seed);
+            return new string(Enumerable.Range(0, 700).Select(_ => (char)('a' + random.Next(26))).ToArray());
+        }
+        string a = Block(1), b = Block(2), c = Block(3);
+        string before = JsonSerializer.Serialize(new { text = a + b + c, items = Array.Empty<object>() });
+        string after = JsonSerializer.Serialize(new
+        {
+            text = c + a + b + a,
+            items = Enumerable.Range(0, 30).Select(i => new { longPropertyName = i, otherLongPropertyName = "café" })
+        });
+        foreach (bool unicode in new[] { false, true })
+        {
+            string patch = JsonMorph.GeneratePatch(before, after, false, true, unicode, true);
+            Assert.IsTrue(patch.Contains("\"h5\"", StringComparison.Ordinal));
+            Assert.IsTrue(patch.Contains("\"ar\"", StringComparison.Ordinal));
+            Assert.AreEqual(after, JsonMorph.ApplyPatch(before, patch, false));
         }
     }
 }
