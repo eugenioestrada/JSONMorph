@@ -20,10 +20,11 @@ public sealed class CompressionTests
         foreach (bool indented in new[] { false, true })
         foreach (bool ranges in new[] { false, true })
         foreach (bool unicode in new[] { false, true })
+        foreach (bool arrays in new[] { false, true })
         {
-            string baseline = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode);
-            string compressed = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, true);
-            Assert.AreEqual(baseline, JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, false));
+            string baseline = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays);
+            string compressed = JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays, true);
+            Assert.AreEqual(baseline, JsonMorph.GeneratePatch("{}", after, indented, ranges, unicode, arrays, false));
             Assert.StartsWith("{", compressed);
             Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(compressed));
             Assert.AreEqual(baseline, DecodeForTest(compressed));
@@ -31,7 +32,43 @@ public sealed class CompressionTests
             Assert.AreEqual(JsonMorph.ApplyPatch("{}", baseline, expectedBaseJson: "{}"),
                 JsonMorph.ApplyPatch("{}", compressed, expectedBaseJson: "{}"));
         }
-        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after), JsonMorph.GeneratePatch("{}", after, true, false, false, false));
+        Assert.AreEqual(JsonMorph.GeneratePatch("{}", after), JsonMorph.GeneratePatch("{}", after, true, false, false, false, false));
+    }
+
+    [TestMethod]
+    public void CompressionComposesWithGeneratedSharedArraysAndTextRanges()
+    {
+        string Block(int seed)
+        {
+            var random = new Random(seed);
+            return new string(Enumerable.Range(0, 700).Select(_ => (char)('a' + random.Next(26))).ToArray());
+        }
+        string a = Block(1), b = Block(2), c = Block(3);
+        object[] items = Enumerable.Range(0, 20).Select(i => (object)new
+        {
+            longPropertyName = i,
+            anotherLongProperty = (string?)null,
+            nestedPropertyName = new object[] { i, true, new { z = "😀" } }
+        }).ToArray();
+        string before = JsonSerializer.Serialize(new { text = a + b + c, items = Array.Empty<object>() });
+        string after = JsonSerializer.Serialize(new { text = c + a + b + a, items });
+        foreach (bool indented in new[] { false, true })
+        foreach (bool ranges in new[] { false, true })
+        foreach (bool unicode in new[] { false, true })
+        foreach (bool arrays in new[] { false, true })
+        {
+            string baseline = JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays);
+            string compressed = JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays, true);
+            Assert.AreEqual(baseline, JsonMorph.GeneratePatch(before, after, indented, ranges, unicode, arrays, false));
+            Assert.StartsWith("{", compressed);
+            Assert.IsLessThan(Encoding.UTF8.GetByteCount(baseline), Encoding.UTF8.GetByteCount(compressed));
+            Assert.AreEqual(baseline, DecodeForTest(compressed));
+            Assert.AreEqual(JsonMorph.ApplyPatch(before, baseline, false), JsonMorph.ApplyPatch(before, compressed, false));
+            if (ranges)
+                Assert.Contains("\"h5\"", baseline);
+            if (arrays)
+                Assert.Contains("\"ar\"", baseline);
+        }
     }
 
     [TestMethod]
@@ -42,7 +79,7 @@ public sealed class CompressionTests
         string incompressible = JsonSerializer.Serialize(Convert.ToBase64String(random));
         foreach (string after in new[] { "{}", """{"a":1}""", incompressible, JsonSerializer.Serialize(new string('x', 4 * 1024 * 1024)) })
             Assert.AreEqual(JsonMorph.GeneratePatch("{}", after, false),
-                JsonMorph.GeneratePatch("{}", after, false, false, false, true));
+                JsonMorph.GeneratePatch("{}", after, false, false, false, false, true));
         const string legacy = """[{"op":"a","p":"/list","v":2}]""";
         string envelope = Wrap("""[{"op":"a","p":"/list","v":[1]}]""");
         Assert.AreEqual("""{"list":[1,2]}""", JsonMorph.ApplyPatches("{}", new[] { envelope, legacy }, false));

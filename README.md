@@ -65,6 +65,7 @@ The generated patch uses these operation codes:
 | Replace   | `rp` | Replace the value at a path. |
 | Text Diff | `td` | Apply an in-place diff to a string by specifying a start index, delete length, and inserted text. |
 | Text Ranges | `h5` | Experimental opt-in, versioned UTF-16 ranges and literals. |
+| Shared Array | `ar` | Experimental opt-in, versioned replacement of an array of objects with shared ordered keys. |
 | Add       | `a`  | Add a value at a path. Can append to arrays or set object properties. |
 | Remove    | `rm` | Remove the value at a path. |
 | Move      | `mv` | Relocate a value from the `from` path to `path` without cloning. |
@@ -111,7 +112,7 @@ string unicodePatch = JsonMorph.GeneratePatch(original, updated, writeIndented: 
     useExperimentalTextRanges: false, useUnicodeEncoding: true);
 ```
 
-The default encoder and existing overloads are unchanged. This option uses `JavaScriptEncoder.Create(UnicodeRanges.All)`, not `UnsafeRelaxedJsonEscaping`: HTML-sensitive characters remain escaped, and .NET may still escape other characters. It changes JSON text, not operations or values; existing readers that accept UTF-8 JSON can read these patches, provided they support the chosen operations (in particular, H5 requires an updated reader). Candidate selection, including H5 comparisons, still uses default-encoder sizes; Unicode output is not guaranteed to be the smallest patch, and H5 may not be smaller after encoding. Consumers requiring ASCII-only JSON must not opt in. JSON encoding alone is not safe for embedding in HTML, an HTML attribute, or JavaScript; use the appropriate context-specific encoding or serve it as `application/json`, never insert untrusted patch text directly into a page or script.
+The default encoder and existing overloads are unchanged. This option uses `JavaScriptEncoder.Create(UnicodeRanges.All)`, not `UnsafeRelaxedJsonEscaping`: HTML-sensitive characters remain escaped, and .NET may still escape other characters. It changes JSON text, not operations or values; existing readers that accept UTF-8 JSON can read these patches, provided they support the chosen operations (in particular, H5 requires an updated reader). Default and H5 candidate selection uses default-encoder sizes; Unicode output is not guaranteed to be the smallest patch, and H5 may not be smaller after encoding. Shared-array selection uses the requested output encoder. Consumers requiring ASCII-only JSON must not opt in. JSON encoding alone is not safe for embedding in HTML, an HTML attribute, or JavaScript; use the appropriate context-specific encoding or serve it as `application/json`, never insert untrusted patch text directly into a page or script.
 
 ### Applying to a Potentially Changed Base
 
@@ -129,11 +130,14 @@ The default size optimizations do not introduce new operation codes or change ho
 
 Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 using the default encoder than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
 
+Shared-key array generation is separately opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: false, useUnicodeEncoding: false, useExperimentalSharedArrays: true)`. It may emit `ar` only when the complete patch is smaller than the corresponding patch without shared arrays. The opt-in also preserves target property order when the historical generator would change it, which can increase the patch size. Older readers cannot read `ar`; update all consumers before enabling it. See [Shared arrays](docs/patch-format.md#experimental-shared-arrays) for format and limits.
+
 ### Optional Per-Patch Compression
 
 ```csharp
 string patch = JsonMorph.GeneratePatch(original, updated, writeIndented: false,
-    useExperimentalTextRanges: false, useUnicodeEncoding: false, useCompression: true);
+    useExperimentalTextRanges: false, useUnicodeEncoding: false,
+    useExperimentalSharedArrays: false, useCompression: true);
 string result = JsonMorph.ApplyPatch(original, patch);
 ```
 
