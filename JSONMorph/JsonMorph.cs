@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Unicode;
 
 namespace JSONMorph;
 
@@ -54,6 +56,17 @@ public static class JsonMorph
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
+        WriteIndented = true
+    };
+
+    private static readonly JsonSerializerOptions UnicodeSerializerOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
+    private static readonly JsonSerializerOptions UnicodeIndentedSerializerOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
         WriteIndented = true
     };
 
@@ -224,6 +237,17 @@ public static class JsonMorph
     /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
     /// <returns>A JSON patch array.</returns>
     public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges)
+        => GeneratePatch(originalJson, modifiedJson, writeIndented, useExperimentalTextRanges, useUnicodeEncoding: false);
+
+    /// <summary>Generates a patch with optional Unicode output encoding.</summary>
+    /// <param name="originalJson">The baseline JSON document.</param>
+    /// <param name="modifiedJson">The updated JSON document.</param>
+    /// <param name="writeIndented">Whether to indent the generated patch.</param>
+    /// <param name="useExperimentalTextRanges">Allow H5 only when the complete patch is smaller and replays identically.</param>
+    /// <param name="useUnicodeEncoding">Allow supported Unicode characters to appear unescaped in the final JSON patch.</param>
+    /// <returns>A JSON patch array.</returns>
+    /// <remarks>Candidate sizes are evaluated using the default encoder. Unicode output remains JSON, not HTML or script encoding.</remarks>
+    public static string GeneratePatch(string originalJson, string modifiedJson, bool writeIndented, bool useExperimentalTextRanges, bool useUnicodeEncoding)
     {
         ArgumentNullException.ThrowIfNull(originalJson);
         ArgumentNullException.ThrowIfNull(modifiedJson);
@@ -254,7 +278,10 @@ public static class JsonMorph
             operationsArray.Add(operation);
         }
 
-        return operationsArray.ToJsonString(writeIndented ? SerializerOptions : null);
+        JsonSerializerOptions? options = useUnicodeEncoding
+            ? (writeIndented ? UnicodeIndentedSerializerOptions : UnicodeSerializerOptions)
+            : (writeIndented ? SerializerOptions : null);
+        return operationsArray.ToJsonString(options);
     }
 
     private static List<JsonObject> GenerateBestOperations(JsonElement original, JsonElement modified,

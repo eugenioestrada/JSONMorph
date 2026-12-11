@@ -104,6 +104,15 @@ string compactResult = JsonMorph.ApplyPatch(original, compactPatch, writeIndente
 string compactReplay = JsonMorph.ApplyPatches(original, new[] { patchA, patchB }, writeIndented: false);
 ```
 
+For UTF-8 consumers, opt in to emitting supported Unicode characters directly:
+
+```csharp
+string unicodePatch = JsonMorph.GeneratePatch(original, updated, writeIndented: false,
+    useExperimentalTextRanges: false, useUnicodeEncoding: true);
+```
+
+The default encoder and existing overloads are unchanged. This option uses `JavaScriptEncoder.Create(UnicodeRanges.All)`, not `UnsafeRelaxedJsonEscaping`: HTML-sensitive characters remain escaped, and .NET may still escape other characters. It changes JSON text, not operations or values; existing readers that accept UTF-8 JSON can read these patches, provided they support the chosen operations (in particular, H5 requires an updated reader). Candidate selection, including H5 comparisons, still uses default-encoder sizes; Unicode output is not guaranteed to be the smallest patch, and H5 may not be smaller after encoding. Consumers requiring ASCII-only JSON must not opt in. JSON encoding alone is not safe for embedding in HTML, an HTML attribute, or JavaScript; use the appropriate context-specific encoding or serve it as `application/json`, never insert untrusted patch text directly into a page or script.
+
 ### Applying to a Potentially Changed Base
 
 Patches describe changes relative to their original base; they are not merge instructions. Retain that base and use the guarded overload when the current document may have changed:
@@ -118,7 +127,7 @@ The existing two-argument overload deliberately retains historical behavior. In 
 
 The default size optimizations do not introduce new operation codes or change how old patches are read. Generated patches may use different existing operations, including array replacement, so older consumers must support the operations and indexed paths they receive.
 
-Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
+Experimental range generation is explicitly opt-in: `JsonMorph.GeneratePatch(original, updated, writeIndented: false, useExperimentalTextRanges: true)`. It emits `h5` only if the complete patch is smaller in UTF-8 using the default encoder than the default patch and replays identically. Updated readers accept both formats; older readers cannot read `h5`. Generation can be substantially slower and limits can force the default patch. See [Text ranges](docs/patch-format.md#experimental-text-ranges) for limits and synthetic measurements.
 
 ## How JSONMorph Differs from RFC 6902
 
